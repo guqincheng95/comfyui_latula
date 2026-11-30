@@ -1,5 +1,6 @@
 import { comfyOutputs, copy, materializeGraph, parseWorkflow, resultKind, uid } from './workflow.js'
 import { RUNNINGHUB_ORIGIN, runningHubId, runningHubBody, runningHubResult } from './runninghub.js'
+import { remoteHeaders, remoteAddress } from './remote.js'
 import { getRunningHubKey } from './credentials.js'
 import { Capacitor, CapacitorHttp } from '@capacitor/core'
 import { compileGraph, materializeMedia, nodeCatalog } from './graph-ui.js'
@@ -21,6 +22,17 @@ async function request(url, init = {}, timeout = 20000) {
     throw error
   } finally { clearTimeout(timer) }
 }
+async function comfyHeaders(workflow) {return workflow.remote ? remoteHeaders(remoteAddress(workflow.address)) : {}}
+async function comfyRequest(workflow,path,init={},timeout=20000){
+ const headers={...init.headers,...await comfyHeaders(workflow)}
+ if(workflow.remote&&Capacitor.isNativePlatform()){
+  const response=await CapacitorHttp.request({url:workflow.address+path,method:init.method||'GET',headers,data:init.body?JSON.parse(init.body):undefined,responseType:'json',disableRedirects:true,connectTimeout:15000,readTimeout:160000})
+  const data=typeof response.data==='string'?JSON.parse(response.data):response.data
+  if(response.status<200||response.status>=300)throw new Error(typeof data?.detail==='string'?data.detail:'远程通道 HTTP '+response.status)
+  return data
+ }
+ return request(workflow.address+path,{...init,headers,redirect:workflow.remote?'error':undefined},workflow.remote?Math.max(timeout,160000):timeout)
+}
 const postJSON = data => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
 export async function checkConnection(workflow) {
   if (workflow.provider === 'runninghub') {
@@ -29,8 +41,8 @@ export async function checkConnection(workflow) {
     return { graph, note: 'RunningHub 已连接，工作流可读取' }
   }
   if (workflow.provider === 'comfy') {
-    await request(workflow.address + '/system_stats')
-    const info = await request(workflow.address + '/object_info', {}, 40000)
+    await comfyRequest(workflow,'/system_stats')
+    const info = await comfyRequest(workflow,'/object_info',{},40000)
     return { objectInfo: info, note: 'ComfyUI 已连接' }
   }
   const health = await request(workflow.address + '/health')
@@ -84,12 +96,13 @@ export async function submitTask(workflow, values, files, update) {
   const media = uploadFields(workflow, files)
   for (let i = 0; i < media.length; i++) {
     const field = media[i]
+    if(workflow.remote && files[field.id].size>30*1024*1024)throw new Error('远程上传单个素材暂限 30 MiB')
     const body = new FormData()
     body.append('image', files[field.id], files[field.id].name)
     body.append('type', 'input')
     body.append('overwrite', 'false')
     update({ status: 'UPLOADING', detail: '上传 ' + (i + 1) + '/' + media.length + ' · ' + field.label, progress: 0 })
-    const result = await upload(workflow.address + '/upload/image', body, progress => update({ progress }))
+    const result = await upload(workflow.address + '/upload/image', body, progress => update({ progress }),await comfyHeaders(workflow))
     if (!result?.name) throw new Error('素材上传未返回文件名')
     uploaded[field.id] = (result.subfolder ? result.subfolder + '/' : '') + result.name
   }
@@ -99,7 +112,7 @@ export async function submitTask(workflow, values, files, update) {
   }
   const graph = workflow.runtime ? compileGraph(materializeMedia(workflow.graph, workflow.fields, finalValues, uploaded), workflow.fields, finalValues, workflow.runtime, nodeCatalog(workflow.graph, workflow.objectInfo), workflow.canvas, uploaded).graph : materializeGraph(workflow.graph, workflow.fields, finalValues, uploaded)
   update({ status: 'SUBMITTING', detail: '正在提交工作流，请勿重复提交', progress: null })
-  const result = await request(workflow.address + '/prompt', postJSON({ prompt: graph, client_id: uid() }), 120000)
+  const result = await comfyRequest(workflow,'/prompt',postJSON({ prompt: graph, client_id: uid() }),120000)
   if (!result.prompt_id || result.error) throw new Error(result.error?.message || '工作流未被接受：' + JSON.stringify(result.node_errors || result))
   return { remoteId: result.prompt_id, values: { ...finalValues, ...uploaded }, detail: 'ComfyUI 已接收任务' }
 }
@@ -163,17 +176,17 @@ export async function queryTask(task) {
     const outputs = (result.output || []).map((url, index) => ({ id: String(index), url, filename: 'runway-' + task.remoteId + '-' + index + '.mp4', kind: resultKind(url, 'video') }))
     return { status, outputs, detail: result.failure || result.failureCode || (status === 'SUCCEEDED' ? '结果已返回' : 'Runway 正在处理') }
   }
-  const data = await request(workflow.address + '/history/' + encodeURIComponent(task.remoteId))
+  const data = await comfyRequest(workflow,'/history/'+encodeURIComponent(task.remoteId))
   const history = data[task.remoteId]
   if (history) {
     if (history.status?.status_str === 'error') {
       const error = (history.status.messages || []).find(item => item[0] === 'execution_error')?.[1]
       return { status: 'FAILED', detail: error?.exception_message || '工作流执行失败，请检查服务端节点与模型', outputs: [] }
     }
-    const outputs = comfyOutputs(history, workflow.address)
+    const outputs = comfyOutputs(history, workflow.address).map(output => workflow.remote ? {...output,remoteAddress:workflow.address,url:output.url+'&task='+encodeURIComponent(task.remoteId)} : output)
     if (history.status?.completed || outputs.length) return { status: 'SUCCEEDED', outputs, detail: outputs.length ? '结果已返回' : '工作流完成，但未返回可保存的媒体。请使用保存图片/视频的输出节点。' }
   }
-  const queue = await request(workflow.address + '/queue')
+  const queue = await comfyRequest(workflow,'/queue')
   const has = list => (list || []).some(item => item[1] === task.remoteId)
   if (has(queue.queue_running)) return { status: 'RUNNING', detail: 'ComfyUI 正在执行', outputs: [] }
   if (has(queue.queue_pending)) return { status: 'PENDING', detail: '任务正在排队', outputs: [] }
@@ -227,7 +240,7 @@ function uploadFields(workflow, files) {
 }
 export async function cancelTask(task) {
   if (task.workflow.provider !== 'comfy') throw new Error('此来源暂未适配单任务取消')
-  const queue = await request(task.workflow.address + '/queue')
+  const queue = await comfyRequest(task.workflow,'/queue')
   if (!(queue.queue_pending || []).some(item => item[1] === task.remoteId)) throw new Error('仅能移除尚未开始的排队任务；不会调用全局中断影响其他任务')
-  await request(task.workflow.address + '/queue', postJSON({ delete: [task.remoteId] }))
+  await comfyRequest(task.workflow,'/queue',postJSON({delete:[task.remoteId]}))
 }

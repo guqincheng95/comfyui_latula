@@ -20,6 +20,8 @@ seq = 0
 ws = None
 server = subprocess.Popen([sys.executable, str(ROOT / 'frontend/tests/protocol-server.py')], stdout=(OUT / 'fixture.log').open('w'), stderr=subprocess.STDOUT)
 
+relay = subprocess.Popen([sys.executable,str(ROOT/'remote/tests/integration-fixture.py')],stdout=(OUT/'remote-fixture.log').open('w'),stderr=subprocess.STDOUT)
+
 def adb(*args, **kwargs):
     return subprocess.check_output(['adb', *args], **kwargs)
 
@@ -224,10 +226,32 @@ try:
     assert js("document.getElementById('workbench-key').value==='fixture-only-not-a-real-api-key'") is True
     assert len(json.load(urllib.request.urlopen('http://127.0.0.1:5173/test-runninghub')))==1,'Restart must not resubmit'
     screenshot('09-key-restored')
+    # Native app uses the actual first-party relay and connector on the isolated host.
+    # Only the test rewrites the fictitious HTTPS origin to the host fixture.
+    js("""(()=>{const cap=window.Capacitor,native=cap.nativePromise.bind(cap);cap.nativePromise=(p,m,o,...args)=>{if(p==='CapacitorHttp'&&m==='request'&&o.url.startsWith('https://relay.example.invalid/'))o={...o,url:o.url.replace('https://relay.example.invalid','http://10.0.2.2:5174')};return native(p,m,o,...args)}})()""")
+    click('返回主页');click('装配工作流');click('配对远程电脑');wait_text('手机配对 JSON')
+    pair_address='https://relay.example.invalid/latula/v1/devices/fixture-device'
+    pair_token='fixture-mobile-'+'x'*32
+    field('手机配对 JSON',json.dumps({'address':pair_address,'token':pair_token}))
+    js("(()=>{const input=document.querySelector('input[aria-label=\"导入 API 工作流文件\"]');const d=new DataTransfer();d.items.add(new File([JSON.stringify(" + json.dumps(graph,ensure_ascii=False) + ")],'remote-test.json',{type:'application/json'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()")
+    wait_text('素材输入');click('测试连接 · 完善自动装配');wait_text('节点字段已更新')
+    field('工作流名称','拉图远程安装验证');click('保存并装配');wait_text('进入工作流');click('进入工作流');wait_text('正向提示词')
+    field('正向提示词','远程通道原生测试');choose_image('参考图片','remote.png')
+    click('提交工作流');wait_text('已完成');click('查看任务');wait_text('使用相同参数')
+    for _ in range(120):
+        if js("Boolean(document.querySelector('.output-card img')?.naturalWidth)"):break
+        time.sleep(.25)
+    assert js("Boolean(document.querySelector('.output-card img')?.naturalWidth)")
+    screenshot('10-remote-result')
+    assert len(json.load(urllib.request.urlopen('http://127.0.0.1:5173/test-captured')))==2
+    import hashlib,base64
+    slot='latula-remote-'+base64.urlsafe_b64encode(hashlib.sha256(pair_address.encode()).digest()).decode().rstrip('=')
+    cipher=adb('shell','run-as',APP,'cat','shared_prefs/'+slot+'.xml',text=True)
+    assert pair_token not in cipher and 'name="value"' in cipher
     logs = adb('logcat', '-d', '-s', 'AndroidRuntime:E', text=True)
     (OUT / 'android-runtime.log').write_text(logs)
     assert 'FATAL EXCEPTION' not in logs, logs
-    (OUT / 'summary.txt').write_text('PASS: Android 15 API 35 emulator: install/launch/settings/native back; ComfyUI import/schema/native HTTP upload/submit/result/favorite/restart. RunningHub local fixture: generic schema, runtime module switching with retained drafts/files, typed bypass, model/sampler dropdowns, two images and drawn MASK in native upload, one submit, V2 results; Android Keystore ciphertext and cold-restart decryption; no automatic resubmit or AndroidRuntime fatal exception. No real platform API, GPU generation, physical phone picker or paid API used.\n')
+    (OUT / 'summary.txt').write_text('PASS: Android 15 API 35 emulator: install/launch/settings/native back; ComfyUI import/schema/native HTTP upload/submit/result/favorite/restart. RunningHub local fixture: generic schema, runtime module switching with retained drafts/files, typed bypass, model/sampler dropdowns, two images and drawn MASK in native upload, one submit, V2 results; Android Keystore ciphertext and cold-restart decryption; no automatic resubmit or AndroidRuntime fatal exception. First-party remote relay and companion fixture: paired native upload, task and authenticated result, ciphertext on disk. No real platform API, GPU generation, physical phone picker or paid API used.\n')
     print((OUT / 'summary.txt').read_text())
 except Exception:
     screenshot('failure')
@@ -241,5 +265,6 @@ except Exception:
 finally:
     if ws:
         ws.close()
+    relay.terminate();relay.wait(timeout=10)
     server.terminate()
     server.wait(timeout=10)

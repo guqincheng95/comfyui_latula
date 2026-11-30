@@ -37,3 +37,8 @@ frontend/test-results/
 *.pk8
 **/credentials.json
 **/LATULA_ANDROID_SIGNING.json
+
+# Private remote pairing material
+**/connector.json
+**/devices.json
+**/phone-pairing.json

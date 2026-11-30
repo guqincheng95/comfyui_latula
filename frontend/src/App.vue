@@ -10,10 +10,12 @@ import AdvancedModules from './components/AdvancedModules.vue'
 import { buildUIModules } from './lib/ui-modules'
 import MaskEditor from './components/MaskEditor.vue'
 import TaskThumb from './components/TaskThumb.vue'
+import RemotePreview from './components/RemotePreview.vue'
+import { remoteAddress, saveRemotePairing, removeRemotePairing } from './lib/remote'
 import { assembleWorkflow, copy, defaults, DISPLAY_VERSION, normalizeAddress, parseWorkflow, STATUS, TERMINAL, uid, validateValues } from './lib/workflow'
 import { loadConfig, saveConfig, loadTasks, saveTask, removeTask, clearThumbs } from './lib/storage'
 import { checkConnection, submitTask, queryTask, cancelTask, readNodeDefinitions } from './lib/api'
-import { downloadOutput, clearNativeCache } from './lib/media'
+import { downloadOutput, clearNativeCache, readOutputBlob } from './lib/media'
 import { RUNNINGHUB_ORIGIN, runningHubId, outputBranches, assembleRunningHub, scopeGraph } from './lib/runninghub'
 import { getRunningHubKey, setRunningHubKey, clearRunningHubKey } from './lib/credentials'
 import { assembleGraphUI, nodeCatalog, compileGraph, runtimeOutputs, bypassLinks, parseCanvasMetadata } from './lib/graph-ui'
@@ -29,10 +31,11 @@ const exitOpen = ref(false), confirmRemove = ref(null)
 const reload = () => window.location.reload()
 const characterMode = ref('image')
 const apiKeyInput = ref(''), keySaved = ref(false)
+const pairingInput=ref('')
 const maskEditing = ref(null), syncing = ref(false)
 const maskBaseFile = computed(() => maskEditing.value ? files[maskEditing.value.virtualMask ? maskEditing.value.maskReference : maskEditing.value.id] : null)
 const draftBranches = computed(() => outputBranches(draft.value?.graph))
-const providerName = workflow => ({ comfy: 'ComfyUI', runninghub: 'RunningHub', runway: 'Runway' })[workflow.provider] || workflow.provider
+const providerName = workflow => (workflow.remote ? 'ComfyUI · 远程电脑' : ({ comfy: 'ComfyUI', runninghub: 'RunningHub', runway: 'Runway' })[workflow.provider] || workflow.provider)
 const types = ['textarea','image','video','audio','number','select','toggle','text']
 let toastTimer, saveTimer, pollTimer, polling = false, backListener, stateListener, restoreSuppressed = false
 const active = computed(() => config.workflows.find(workflow => workflow.id === config.activeId))
@@ -103,7 +106,11 @@ function back() {
   else exitOpen.value = true
 }
 function newWorkflow(provider = 'comfy') {
+  pairingInput.value=''
+  const remote=provider==='remote'
+  if(remote)provider='comfy'
   draft.value = { id: uid(), name: provider === 'comfy' ? '我的 ComfyUI 工作流' : 'Runway 动作迁移', provider, address: provider === 'runway' ? localStorage.getItem('actTwoBackendUrl') || '' : '', fields: provider === 'runway' ? copy(runwayFields) : [], graph: null, warnings: [], missing: [], connection: 'unchecked', updatedAt: Date.now() }
+  if(remote)Object.assign(draft.value,{remote:true,name:'我的远程 ComfyUI 工作流'})
   if (provider === 'runninghub') Object.assign(draft.value, { name: '我的 RunningHub 工作流', address: RUNNINGHUB_ORIGIN, workflowId: '', outputId: '', branchNames: {}, instanceType: 'default' })
   tap()
 }
@@ -117,11 +124,26 @@ async function forgetKey() {
   try { await clearRunningHubKey(); apiKeyInput.value = ''; keySaved.value = false; notify('已清除本机 RunningHub 密钥，任务记录保留') }
   catch (error) { notify(error.message) }
 }
+function switchConnection(workflow,remote){
+  pairingInput.value=''
+  if(remote){workflow.localAddress=workflow.address;workflow.address=workflow.remoteAddress||'';workflow.remote=true}
+  else{workflow.remoteAddress=workflow.address;workflow.address=workflow.localAddress||'';workflow.remote=false}
+  workflow.connection='unchecked'
+}
+async function prepareRemote(workflow){
+  if(workflow.remote && pairingInput.value.trim()){
+    workflow.address=await saveRemotePairing(pairingInput.value);pairingInput.value='';workflow.connection='unchecked'
+  }
+}
+async function unpairRemote(workflow){
+  try{await removeRemotePairing(workflow.address);workflow.connection='unchecked';notify('本机配对已清除，请重新填写配对信息')}catch(error){notify(error.message)}
+}
 function normalizeWorkflow(workflow) {
   if (workflow.provider === 'runninghub') {
     workflow.workflowId = runningHubId(workflow.workflowId)
     workflow.address = RUNNINGHUB_ORIGIN
-  } else workflow.address = normalizeAddress(workflow.address, { allowLoopback: !Capacitor.isNativePlatform() })
+  } else if(workflow.remote)workflow.address=remoteAddress(workflow.address)
+  else workflow.address = normalizeAddress(workflow.address, { allowLoopback: !Capacitor.isNativePlatform() })
 }
 function installGraph(workflow, graph) {
   const old = workflow.graph
@@ -185,7 +207,7 @@ function selectOutput() {
   Object.assign(draft.value, assembleRunningHub(draft.value.graph, draft.value.outputId, draft.value.fields))
   draft.value.connection = 'unchecked'
 }
-function edit(workflow) { draft.value = copy(workflow); tap() }
+function edit(workflow) { pairingInput.value='';draft.value = copy(workflow); tap() }
 async function importGraph(event) {
   const file = event.target.files?.[0]
   if (!file || !draft.value) return
@@ -200,6 +222,7 @@ async function importGraph(event) {
 async function test(workflow) {
   testing.value = true
   try {
+    await prepareRemote(workflow)
     normalizeWorkflow(workflow)
     if (workflow.provider === 'runninghub') await saveKey(true)
     const result = await checkConnection(workflow)
@@ -221,6 +244,7 @@ async function saveWorkflow(equip = true) {
   if (testing.value || importing.value) return notify('请等待工作流读取完成后再保存')
   try {
     const workflow = draft.value
+    await prepareRemote(workflow)
     normalizeWorkflow(workflow)
     if (workflow.provider === 'runninghub') {
       if (!workflow.graph) throw new Error('请导入 API JSON 或点击读取云端工作流')
@@ -240,7 +264,7 @@ async function saveWorkflow(equip = true) {
   } catch (error) { notify(error.message) }
 }
 async function equip(workflow) { config.activeId = workflow.id; await persist(); tap(); notify('已装配「' + workflow.name + '」') }
-async function duplicate(workflow) { draft.value = { ...copy(workflow), id: uid(), name: workflow.name + ' · 副本' } }
+async function duplicate(workflow) { pairingInput.value='';draft.value = { ...copy(workflow), id: uid(), name: workflow.name + ' · 副本' } }
 async function deleteWorkflow(workflow) {
   config.workflows = config.workflows.filter(item => item.id !== workflow.id)
   if (config.activeId === workflow.id) config.activeId = ''
@@ -363,9 +387,7 @@ async function useAsInput(task, output) {
   if (!field) return notify('当前工作流没有对应的素材输入模块')
   try {
     notify('正在读取原文件…')
-    const response = await fetch(output.url)
-    if (!response.ok) throw new Error('原文件暂不可用')
-    const blob = await response.blob()
+    const blob=await readOutputBlob(output)
     const file = new File([blob], output.filename || 'result', { type: blob.type || (output.kind === 'video' ? 'video/mp4' : 'image/png') })
     go('workbench'); chooseFile(field, file); notify('已带入素材，提交时会上传到当前服务')
   } catch (error) { notify(error.message) }
@@ -440,7 +462,7 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); clearTimeout(saveTimer); clearT
           <template v-if="page === 'assemble'">
             <template v-if="!draft">
               <section class="intro"><GameIcon name="gear" :size="35" /><div><h2>为你的旅程装配工作流</h2><p>导入 ComfyUI API JSON，自动组成素材与参数界面。</p></div></section>
-              <div class="provider-choices"><button class="gold-button wide" @click="newWorkflow('comfy')"><GameIcon name="add" />导入 ComfyUI 工作流</button><button class="wood-button wide" @click="newWorkflow('runninghub')"><GameIcon name="book" />接入 RunningHub 工作流</button></div>
+              <div class="provider-choices"><button class="gold-button wide" @click="newWorkflow('comfy')"><GameIcon name="add" />导入 ComfyUI 工作流</button><button class="wood-button wide" @click="newWorkflow('remote')"><GameIcon name="wifi" />配对远程电脑</button><button class="wood-button wide" @click="newWorkflow('runninghub')"><GameIcon name="book" />接入 RunningHub 工作流</button></div>
               <div v-if="!config.workflows.length" class="empty-state"><GameIcon name="cat" :size="48" /><h3>工匠猫正在等你</h3><p>准备好 API 格式工作流与服务地址，开始第一次装配。</p></div>
               <article v-for="workflow in config.workflows" :key="workflow.id" class="parchment workflow-card" :class="{ selected: config.activeId === workflow.id }">
                 <div class="card-heading"><span class="seal"><GameIcon :name="workflow.provider === 'comfy' ? 'gear' : 'play'" /></span><div><h3>{{ workflow.name }}</h3><small>{{ providerName(workflow) }} · {{ workflow.fields.length }} 个输入</small></div><span v-if="config.activeId === workflow.id" class="badge">已装配</span></div>
@@ -452,7 +474,8 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); clearTimeout(saveTimer); clearT
             <section v-else class="parchment editor">
               <div class="section-heading"><h2>{{ draft.provider === 'runway' ? 'Runway 配置' : '工作流装配台' }}</h2><button class="text-button" @click="draft = null">返回列表</button></div>
               <div class="field-group"><label for="workflow-name">工作流名称</label><input id="workflow-name" v-model="draft.name" maxlength="60" /></div>
-              <div v-if="draft.provider !== 'runninghub'" class="field-group"><label for="workflow-address">{{ draft.provider === 'comfy' ? 'ComfyUI 服务地址' : 'Runway 后端地址' }}</label><input id="workflow-address" v-model="draft.address" placeholder="例如 http://192.168.1.8:8188" inputmode="url" /><small>填写电脑局域网 IP 或云端域名。手机里的 127.0.0.1 指手机自身；电脑通常需开启局域网监听。</small></div>
+              <div v-if="draft.provider==='comfy'" class="field-group"><label for="connection-mode">连接方式</label><select id="connection-mode" :value="draft.remote?'remote':'direct'" :disabled="testing" @change="switchConnection(draft,$event.target.value==='remote')"><option value="direct">直接访问 · 局域网 / 云端</option><option value="remote">拉图远程电脑</option></select></div><div v-if="draft.provider !== 'runninghub' && !draft.remote" class="field-group"><label for="workflow-address">{{ draft.provider === 'comfy' ? 'ComfyUI 服务地址' : 'Runway 后端地址' }}</label><input id="workflow-address" v-model="draft.address" placeholder="例如 http://192.168.1.8:8188" inputmode="url" /><small>填写电脑局域网 IP 或云端域名。手机里的 127.0.0.1 指手机自身；电脑通常需开启局域网监听。</small></div>
+              <section v-if="draft.remote" class="branch-picker"><h3>拉图远程配对</h3><p class="muted">电脑端安装拉图连接组件，连接已部署的 HTTPS 中继。手机无需安装 VPN；电脑须保持 ComfyUI 运行。</p><div class="field-group"><label for="remote-pair">手机配对 JSON</label><input id="remote-pair" :disabled="testing" type="password" v-model="pairingInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴 phone-pairing.json 的完整内容"/><small>凭据保存在本机加密存储，不写入任务和工作流。</small></div><p v-if="draft.address" class="muted">已配置：{{ draft.address }}</p><button v-if="draft.address" class="text-button" @click="unpairRemote(draft)">清除本机配对</button><p class="muted">远程上传单素材暂限 30 MiB，下载单文件暂限 32 MiB；无公网中继地址时无法异地访问。</p></section>
               <template v-if="draft.provider === 'runninghub'">
                 <p class="muted">RunningHub · 官方平台 API。保留完整工作流，在运行页控制执行路径。</p>
                 <div class="field-group"><label for="runninghub-workflow">工作流链接或 ID</label><input id="runninghub-workflow" v-model="draft.workflowId" inputmode="url" placeholder="https://www.runninghub.cn/workflow/数字ID" /><small>支持完整网页链接，自动去除来源参数。接口域名固定为 www.runninghub.cn。</small></div>
@@ -463,7 +486,7 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); clearTimeout(saveTimer); clearT
               <section v-if="draft.graph" class="branch-picker"><h3>完整工作流已装配</h3><p class="muted">功能切换、模块启停和节点旁路统一放在运行页面。保存一份配置即可，不需要为每个功能复制工作流。</p></section>
               <details v-if="draft.graph" class="parchment"><summary>控件与画布信息</summary><p class="muted">API JSON 通常不含完整选项和分组。服务端 object_info 提供类型/下拉/端口；普通画布 JSON 提供分组名称和端口信息，原执行图仍以 API JSON 为准。</p><button class="wood-button" :disabled="syncing" @click="syncDefinitions(draft)">{{ syncing ? '正在读取节点定义…' : '同步控件选项' }}</button><label class="metadata-import">导入节点定义<input type="file" accept=".json" aria-label="导入节点定义" @change="importDefinitions($event)" /></label><label class="metadata-import">补充画布分组信息<input type="file" accept=".json" aria-label="补充画布分组信息" @change="importDefinitions($event,true)" /></label></details>
               <div v-if="draft.graph" class="assembly-stats"><span>{{ draft.nodeCount }}<small>节点</small></span><span>{{ draft.fields.filter(f => f.enabled !== false && ['image','video','audio'].includes(f.kind)).length }}<small>素材输入</small></span><span>{{ draft.fields.filter(f => f.enabled !== false && f.kind === 'textarea').length }}<small>文本输入</small></span><span>{{ draft.fields.length }}<small>输入字段</small></span></div>
-              <button class="wood-button wide" :disabled="testing || (draft.provider !== 'runninghub' && !draft.address)" @click="test(draft)"><GameIcon name="wifi" />{{ testing ? '正在连接与读取…' : draft.provider === 'runninghub' ? '验证密钥 · 读取云端工作流' : '测试连接 · 完善自动装配' }}</button>
+              <button class="wood-button wide" :disabled="testing || (draft.provider !== 'runninghub' && !draft.address && !(draft.remote && pairingInput))" @click="test(draft)"><GameIcon name="wifi" />{{ testing ? '正在连接与读取…' : draft.provider === 'runninghub' ? '验证密钥 · 读取云端工作流' : '测试连接 · 完善自动装配' }}</button>
               <div v-for="warning in draft.warnings" :key="warning" class="notice">{{ warning }}</div>
               <details v-if="draft.fields.length" class="field-mapping"><summary>调整界面模块（{{ draft.fields.length }}）</summary><p class="muted">常见节点已自动装配。特殊节点可更改模块类型和中文名；连接线保持不变。</p><div v-for="field in draft.fields" :key="field.id" class="mapping-row"><div><strong>{{ field.nodeTitle }}</strong><small>节点 {{ field.nodeId || '模块' }} · {{ field.name }}</small></div><input v-model="field.label" @change="field.customLabel = true" :aria-label="field.name + '显示名称'" /><select v-model="field.kind" :aria-label="field.name + '输入类型'" @change="field.customKind = true"><option v-for="kind in types" :key="kind" :value="kind">{{ ({ textarea:'提示词/多行文本',image:'图片上传',video:'视频上传',audio:'音频上传',number:'数值',select:'下拉选择',toggle:'开关',text:'单行文本' })[kind] }}</option></select><label class="check-label"><input type="checkbox" v-model="field.enabled" />启用字段</label><label class="check-label"><input type="checkbox" v-model="field.advanced" @change="field.customAdvanced = field.advanced" />高级参数</label></div></details>
               <div class="button-row sticky-actions"><button class="wood-button" @click="saveWorkflow(false)">保存配置</button><button class="gold-button" :disabled="importing || testing" @click="saveWorkflow(true)"><GameIcon name="check" />保存并装配</button></div>
@@ -502,7 +525,7 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); clearTimeout(saveTimer); clearT
               <section class="parchment"><div class="section-heading"><div><small>{{ date(selectedTask.createdAt) }}</small><h2>{{ selectedTask.workflow.name }}</h2></div><button class="icon-button" :class="{ favorite: selectedTask.favorite }" :aria-label="selectedTask.favorite ? '取消收藏' : '收藏任务'" @click="favorite(selectedTask)"><GameIcon name="heart" /></button></div><span class="status" :class="selectedTask.status.toLowerCase()">{{ STATUS[selectedTask.status] || selectedTask.status }}</span><p>{{ selectedTask.detail }}</p><code v-if="selectedTask.remoteId" class="task-id">{{ selectedTask.remoteId }}</code><div class="button-row"><button class="wood-button small" @click="refreshTask(selectedTask)"><GameIcon name="refresh" :size="16" />刷新</button><button class="gold-button small" @click="reuse(selectedTask)">使用相同参数</button><button v-if="selectedTask.status === 'PENDING' && selectedTask.workflow.provider === 'comfy'" class="text-button" @click="cancel(selectedTask)">移除排队任务</button></div></section>
               <article v-for="output in selectedTask.outputs" :key="output.id" class="parchment output-card">
                 <div v-if="outputErrors[selectedTask.id + output.id]" class="notice">原文件暂不可用，可稍后刷新；任务记录仍保留。</div>
-                <video v-if="output.kind === 'video'" :src="output.url" controls playsinline preload="metadata" @error="outputErrors[selectedTask.id + output.id] = true"></video><audio v-else-if="output.kind === 'audio'" :src="output.url" controls></audio><a v-else :href="output.url" target="_blank" rel="noopener"><img :src="output.url" alt="生成结果" @error="outputErrors[selectedTask.id + output.id] = true" /></a>
+                <RemotePreview v-if="output.remoteAddress" :output="output" /><video v-else-if="output.kind === 'video'" :src="output.url" controls playsinline preload="metadata" @error="outputErrors[selectedTask.id + output.id] = true"></video><audio v-else-if="output.kind === 'audio'" :src="output.url" controls></audio><a v-else :href="output.url" target="_blank" rel="noopener"><img :src="output.url" alt="生成结果" @error="outputErrors[selectedTask.id + output.id] = true" /></a>
                 <div class="button-row"><button class="gold-button small" :disabled="!!downloadKey" @click="saveOutput(selectedTask, output)"><GameIcon name="download" :size="17" />{{ downloadKey === selectedTask.id + output.id ? (downloadProgress === null ? '准备原文件…' : downloadProgress + '%') : '保存 / 分享原文件' }}</button><button class="wood-button small" @click="useAsInput(selectedTask, output)">用作素材</button></div>
               </article>
               <details class="parchment"><summary>当时的参数与来源</summary><p>{{ providerName(selectedTask.workflow) }} · {{ selectedTask.workflow.address }}</p><dl class="parameter-list"><template v-for="item in publicValues(selectedTask)" :key="item.label"><dt>{{ item.label }}</dt><dd>{{ String(item.value) }}</dd></template></dl><p v-if="Object.keys(selectedTask.fileNames || {}).length" class="muted">原上传素材：{{ Object.values(selectedTask.fileNames).join('、') }}</p></details>
@@ -527,7 +550,7 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); clearTimeout(saveTimer); clearT
             <section class="parchment"><h2>技术与美术</h2><p class="muted">Vue、Capacitor 及官方原生插件；ComfyUI 原生 API。参考 ComfyChair、ComfyUIMobileApp、Comfy Remote 的工作流与任务组织思路，本版未复制它们的源码。美术使用本项目确定的夜景三猫方案。</p><a href="/third-party-notices.txt" target="_blank" rel="noopener">查看第三方组件许可 ↗</a></section>
           </template>
           <template v-else-if="page === 'updates'">
-            <section class="parchment"><span class="badge">v{{ DISPLAY_VERSION }}</span><h2>月夜港湾 · 云端工坊</h2><ul><li>运行页统一为图片输入、提示词、采样与图片输出模块</li><li>其余参数按原节点收进高级设置，展开才显示</li><li>节点定义驱动控件、多图参考与遮罩画板</li><li>完整工作流在运行页切换模块、节点旁路和多输出组合</li><li>Android Keystore 加密保存平台密钥，与任务记录分离</li><li>三猫工坊主页与统一的木质金边界面</li><li>ComfyUI API 工作流导入与模块化自动装配</li><li>素材上传、任务状态与返回前台恢复查询</li><li>图片 / 视频图鉴、收藏与参数复用</li><li>保留原有 Runway 动作迁移</li></ul><p class="muted">安装包在仓库 Releases 中下载；保持固定签名，可覆盖更新。暂未配置应用内自动更新源。</p><a class="wood-button" href="https://github.com/guqincheng95/comfyui_latula/releases" target="_blank" rel="noopener">下载安装包</a></section>
+            <section class="parchment"><span class="badge">v{{ DISPLAY_VERSION }}</span><h2>月夜港湾 · 云端工坊</h2><ul><li>新增拉图远程电脑配对（需部署 HTTPS 中继和电脑连接组件）</li><li>运行页统一为图片输入、提示词、采样与图片输出模块</li><li>其余参数按原节点收进高级设置，展开才显示</li><li>节点定义驱动控件、多图参考与遮罩画板</li><li>完整工作流在运行页切换模块、节点旁路和多输出组合</li><li>Android Keystore 加密保存平台密钥，与任务记录分离</li><li>三猫工坊主页与统一的木质金边界面</li><li>ComfyUI API 工作流导入与模块化自动装配</li><li>素材上传、任务状态与返回前台恢复查询</li><li>图片 / 视频图鉴、收藏与参数复用</li><li>保留原有 Runway 动作迁移</li></ul><p class="muted">安装包在仓库 Releases 中下载；保持固定签名，可覆盖更新。暂未配置应用内自动更新源。</p><a class="wood-button" href="https://github.com/guqincheng95/comfyui_latula/releases" target="_blank" rel="noopener">下载安装包</a></section>
           </template>
           <footer class="page-footer">拉图 · 每一次灵感，都有归处 <span>v{{ DISPLAY_VERSION }}</span></footer>
         </main>

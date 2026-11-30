@@ -35,6 +35,7 @@ class Handler(SimpleHTTPRequestHandler):
         data=json.dumps(value,ensure_ascii=False).encode();self.send_response(code);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
     def do_OPTIONS(self):self.send_response(204);self.end_headers()
     def do_GET(self):
+        if self.path in ('/system_stats','/object_info','/queue') or self.path.startswith(('/history/','/view?')):self.path='/mock'+self.path
         p=self.path
         if p=='/mock/system_stats':return self.out({'system':{'os':'protocol-fixture'}})
         if p=='/mock/object_info':return self.out(object_info(GRAPH))
@@ -57,6 +58,7 @@ class Handler(SimpleHTTPRequestHandler):
         if p=='/test-runninghub-uploads':return self.out(RH_UPLOADS)
         return super().do_GET()
     def do_POST(self):
+        if self.path in ('/prompt','/upload/image','/queue'):self.path='/mock'+self.path
         if self.headers.get('Transfer-Encoding','').lower()=='chunked':
             chunks=[]
             while True:

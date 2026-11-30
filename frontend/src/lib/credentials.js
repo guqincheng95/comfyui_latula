@@ -1,5 +1,5 @@
 import { Capacitor, registerPlugin } from '@capacitor/core'
-const vault = registerPlugin('LatulaCredentials')
+export const vault = registerPlugin('LatulaCredentials')
 let sessionKey = ''
 export async function getRunningHubKey() {
   if (Capacitor.isNativePlatform()) return (await vault.get()).value || ''

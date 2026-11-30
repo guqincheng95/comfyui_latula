@@ -1,0 +1,74 @@
+import asyncio
+import hashlib
+import json
+import sys
+import unittest
+from pathlib import Path
+from aiohttp import web, ClientSession, FormData
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from relay import create_app
+from comfyui_latula_connector.connector import run
+from comfyui_latula_connector.protocol import operation
+
+class RemoteTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.received=[];self.runners=[];self.agent=None
+        self.media=b'fixture image bytes'; self.task='test-task'; self.name='猫+image.png'
+        app=web.Application()
+        async def stats(req):return web.json_response({'system':{'os':'fixture'}})
+        async def schema(req):return web.json_response({'SomeNode':{'input':{'required':{}}}})
+        async def upload(req):
+            form=await req.post();self.received.append(('upload',form['image'].file.read(),form['type'],form['overwrite']));return web.json_response({'name':'input.png'})
+        async def prompt(req):
+            self.received.append(('prompt',await req.json()));return web.json_response({'prompt_id':self.task})
+        async def history(req):
+            return web.json_response({self.task:{'status':{'completed':True},'outputs':{'1':{'images':[{'filename':self.name,'subfolder':'test dir','type':'output'}]}}}})
+        async def view(req):
+            self.received.append(('view',dict(req.query)));return web.Response(body=self.media,content_type='image/png')
+        async def queue(req):
+            if req.method=='POST':self.received.append(('cancel',await req.json()));return web.json_response({})
+            return web.json_response({'queue_pending':[[0,self.task]],'queue_running':[]})
+        for path,handler in [('/system_stats',stats),('/object_info',schema),('/view',view),('/history/{id}',history)]:app.router.add_get(path,handler)
+        app.router.add_post('/upload/image',upload);app.router.add_post('/prompt',prompt);app.router.add_route('*','/queue',queue)
+        self.comfy_port=await self.start(app)
+        sha=lambda s:hashlib.sha256(s.encode()).hexdigest()
+        self.relay_port=await self.start(create_app({'device-a':{'agent_sha256':sha('fixture-agent'),'mobile_sha256':sha('fixture-mobile')},'device-b':{'agent_sha256':sha('other-agent'),'mobile_sha256':sha('other-mobile')}}))
+        self.origin=f'http://127.0.0.1:{self.relay_port}';self.address=self.origin+'/latula/v1/devices/device-a';self.session=ClientSession(headers={'Authorization':'Bearer fixture-mobile'})
+    async def start(self,app):
+        runner=web.AppRunner(app,access_log=None);await runner.setup();site=web.TCPSite(runner,'127.0.0.1',0);await site.start();self.runners.append(runner);return site._server.sockets[0].getsockname()[1]
+    async def asyncTearDown(self):
+        if self.agent:self.agent.cancel();await asyncio.gather(self.agent,return_exceptions=True)
+        await self.session.close()
+        for runner in reversed(self.runners):await runner.cleanup()
+    async def test_full_flow_and_auth(self):
+        async with self.session.get(self.address+'/system_stats') as r:self.assertEqual(r.status,503)
+        self.agent=asyncio.create_task(run({'relay':self.origin,'device':'device-a','agent_token':'fixture-agent','comfy_port':self.comfy_port},allow_test_http=True))
+        for _ in range(100):
+            async with self.session.get(self.address+'/system_stats') as r:
+                if r.status==200:self.assertEqual((await r.json())['system']['os'],'fixture');break
+            await asyncio.sleep(.02)
+        else:self.fail('agent not connected')
+        async with self.session.get(self.address+'/object_info') as r:self.assertIn('SomeNode',await r.json())
+        form=FormData();form.add_field('image',b'bytes',filename='input.png');form.add_field('overwrite','true');form.add_field('subfolder','unwanted')
+        async with self.session.post(self.address+'/upload/image',data=form) as r:self.assertEqual((await r.json())['name'],'input.png')
+        self.assertIn(('upload',b'bytes','input','false'),self.received)
+        async with self.session.post(self.address+'/prompt',json={'prompt':{'1':{'class_type':'SaveImage','inputs':{}}}}) as r:self.assertEqual((await r.json())['prompt_id'],self.task)
+        async with self.session.get(self.address+'/history/'+self.task) as r:self.assertTrue((await r.json())[self.task]['status']['completed'])
+        args={'filename':self.name,'subfolder':'test dir','type':'output','task':self.task}
+        async with self.session.get(self.address+'/view',params=args) as r:self.assertEqual(r.status,200);self.assertEqual(await r.read(),self.media)
+        async with self.session.get(self.address+'/view',params={**args,'filename':'other.png'}) as r:self.assertEqual(r.status,404)
+        async with self.session.post(self.address+'/queue',json={'clear':True}) as r:self.assertEqual(r.status,403)
+        async with self.session.post(self.address+'/queue',json={'delete':[self.task]}) as r:self.assertEqual(r.status,200)
+        async with self.session.get(self.address+'/other') as r:self.assertEqual(r.status,403)
+        async with self.session.get(self.address+'/system_stats',headers={'Authorization':'Bearer fixture-agent'}) as r:self.assertEqual(r.status,401)
+        async with self.session.get(self.origin+'/latula/v1/devices/device-b/system_stats') as r:self.assertEqual(r.status,401)
+        self.assertEqual(sum(x[0]=='prompt' for x in self.received),1)
+        self.agent.cancel();await asyncio.gather(self.agent,return_exceptions=True);self.agent=None
+        await asyncio.sleep(.1)
+        async with self.session.get(self.address+'/system_stats') as r:self.assertEqual(r.status,503)
+    def test_operation_boundaries(self):
+        for method,path in [('GET','/'),('GET','/userdata'),('POST','/interrupt'),('POST','/free'),('POST','/view'),('GET','/history/a/b')]:self.assertFalse(operation(method,path))
+        self.assertFalse(operation('GET','/view','filename=a.png&subfolder=../other&type=output&task=task'))
+        self.assertFalse(operation('GET','/view','filename=a.png&subfolder=&type=input&task=task'))
+
+if __name__=='__main__': unittest.main()
