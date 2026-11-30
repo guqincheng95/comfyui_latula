@@ -8,3 +8,5 @@
 - 包名及固定签名保持不变，versionCode 309。发布资产含 APK、电脑插件 ZIP、中继 ZIP。
 
 部署见 [REMOTE_CONNECTION.md](https://github.com/guqincheng95/comfyui_latula/blob/main/docs/REMOTE_CONNECTION.md)。真实远程连接需要部署中继和用户电脑、手机配对；模拟测试不会使用真实 GPU 或平台点数。
+
+验收：31 项 JS 核心、2 项 Python 远程协议、本地 HTTPS 证书验证、浏览器及 Android 15 原生完整回归通过。发布运行 [46418227841](https://github.com/guqincheng95/comfyui_latula/actions/runs/46418227841)，APK SHA-256 `15d3fa7ca2f451bbd5da40580a157b314f0ae80ef2be4462414d8d8834973dc6`。真实公网异地测试仍待部署。

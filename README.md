@@ -1,8 +1,8 @@
 # 拉图 · comfyui_latula
 
-版本 **0.04.1 通用操作模块测试版**（npm 版本 0.0.6，Android versionCode 308）。
+版本 **0.05 远程电脑自建验证版**（npm 版本 0.0.7，Android versionCode 309）。
 
-**[下载 Android APK](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.04.1/latula-v0.04.1-test.apk)** · [版本发布页 / Releases](https://github.com/guqincheng95/comfyui_latula/releases/tag/v0.04.1)
+**[下载 Android APK](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.05/latula-v0.05-test.apk)** · [版本发布页 / Releases](https://github.com/guqincheng95/comfyui_latula/releases/tag/v0.05)
 
 手机安装请下载 `.apk` 文件；发布页中的 Source code 是源码压缩包。
 
@@ -13,6 +13,8 @@
 ## 远程连接 0.05（自建验证）
 
 新增拉图电脑插件、HTTPS 中继和 APK 内置配对。详见 [远程连接部署说明](docs/REMOTE_CONNECTION.md)。需要自有公网中继；未配置时直接使用原局域网/云端接口。
+
+[电脑插件 ZIP](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.05/latula-remote-connector-v0.05.zip) · [中继服务 ZIP](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.05/latula-remote-relay-v0.05.zip)
 
 ## 已实现
 
