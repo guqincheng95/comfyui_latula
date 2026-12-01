@@ -1,8 +1,8 @@
 # 拉图 · comfyui_latula
 
-版本 **0.05 远程电脑自建验证版**（npm 版本 0.0.7，Android versionCode 309）。
+版本 **0.06 P2P 优先验证版**（npm 版本 0.0.8，Android versionCode 310）。
 
-**[下载 Android APK](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.05/latula-v0.05-test.apk)** · [版本发布页 / Releases](https://github.com/guqincheng95/comfyui_latula/releases/tag/v0.05)
+**[下载 Android APK](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.06/latula-v0.06-test.apk)** · [版本发布页 / Releases](https://github.com/guqincheng95/comfyui_latula/releases/tag/v0.06)
 
 手机安装请下载 `.apk` 文件；发布页中的 Source code 是源码压缩包。
 
@@ -12,9 +12,9 @@
 
 ## 远程连接 0.06（P2P 优先验证）
 
-支持 WebRTC P2P 优先、HTTPS 中继兜底、电脑插件和 APK 内置配对。详见 [远程连接部署说明](docs/REMOTE_CONNECTION.md)。需要自有公网 HTTPS 信令和 STUN；未配置时直接使用原局域网/云端接口。
+支持 WebRTC P2P 优先、HTTPS 中继兜底、电脑插件和 APK 内置配对。详见 [远程连接部署说明](docs/REMOTE_CONNECTION.md) 和 [本地工作组部署提示词](docs/LOCAL_DEPLOYMENT_PROMPT_0.06.md)。需要自有公网 HTTPS 信令和 STUN；未配置时直接使用原局域网/云端接口。
 
-[电脑插件 ZIP](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.05/latula-remote-connector-v0.05.zip) · [中继服务 ZIP](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.05/latula-remote-relay-v0.05.zip)
+[电脑插件 ZIP](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.06/latula-remote-connector-v0.06.zip) · [中继服务 ZIP](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.06/latula-remote-relay-v0.06.zip)
 
 ## 已实现
 
