@@ -14,7 +14,7 @@ class RemoteTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.received=[];self.runners=[];self.agent=None
         self.media=b'fixture image bytes'; self.task='test-task'; self.name='猫+image.png'
-        app=web.Application()
+        app=web.Application(client_max_size=550*1024*1024)
         async def stats(req):return web.json_response({'system':{'os':'fixture'}})
         async def schema(req):return web.json_response({'SomeNode':{'input':{'required':{}}}})
         async def upload(req):
@@ -66,6 +66,54 @@ class RemoteTests(unittest.IsolatedAsyncioTestCase):
         self.agent.cancel();await asyncio.gather(self.agent,return_exceptions=True);self.agent=None
         await asyncio.sleep(.1)
         async with self.session.get(self.address+'/system_stats') as r:self.assertEqual(r.status,503)
+    async def test_data_channel_live_and_signal_shutdown(self):
+        asyncio.get_running_loop().set_debug(False)
+        from aiortc import RTCPeerConnection, RTCConfiguration, RTCSessionDescription
+        from comfyui_latula_connector.p2p import CHUNK,WINDOW
+        self.agent=asyncio.create_task(run({'relay':self.origin,'device':'device-a','agent_token':'fixture-agent','comfy_port':self.comfy_port},allow_test_http=True))
+        for _ in range(100):
+            async with self.session.get(self.address+'/system_stats') as r:
+                if r.status==200:break
+            await asyncio.sleep(.02)
+        else:self.fail('agent not connected')
+        pc=RTCPeerConnection(RTCConfiguration(iceServers=[]));channel=pc.createDataChannel('latula-v1',ordered=True);opened=asyncio.Event();messages=asyncio.Queue()
+        channel.on('open',opened.set);channel.on('message',messages.put_nowait)
+        async def rpc(path,method='GET',body=b'',filename=None,limit=32*1024*1024):
+            route,_,query=path.partition('?');send=lambda obj:channel.send(json.dumps(obj))
+            send({'type':'request','path':route,'query':query,'method':method,'length':len(body),'filename':filename,'response_limit':limit})
+            for offset in range(0,len(body),WINDOW):
+                window=body[offset:offset+WINDOW]
+                for n in range(0,len(window),CHUNK):channel.send(window[n:n+CHUNK])
+                send({'type':'window','offset':offset+len(window)})
+                self.assertEqual(json.loads(await asyncio.wait_for(messages.get(),30)),{'type':'ack','offset':offset+len(window)})
+            send({'type':'end','offset':len(body)})
+            result=json.loads(await asyncio.wait_for(messages.get(),30));self.assertEqual(result['type'],'response');out=bytearray()
+            while True:
+                msg=await asyncio.wait_for(messages.get(),30)
+                if isinstance(msg,bytes):out.extend(msg);continue
+                info=json.loads(msg);self.assertEqual(info['offset'],len(out))
+                if info['type']=='end':return result,bytes(out)
+                self.assertEqual(info['type'],'window');send({'type':'ack','offset':len(out)})
+        try:
+            await pc.setLocalDescription(await pc.createOffer())
+            async with self.session.post(self.address+'/p2p/offer',json={'sdp':pc.localDescription.sdp},headers={'Authorization':'Bearer fixture-agent'}) as r:self.assertEqual(r.status,401)
+            async with self.session.post(self.address+'/p2p/offer',json={'sdp':pc.localDescription.sdp}) as r:
+                self.assertEqual(r.status,200);answer=await r.json()
+            await pc.setRemoteDescription(RTCSessionDescription(sdp=answer['sdp'],type='answer'));await asyncio.wait_for(opened.wait(),12)
+            # Stop the actual signaling listener and its websocket. Established WebRTC must survive.
+            relay_runner=self.runners.pop();await relay_runner.cleanup()
+            _,data=await rpc('/system_stats');self.assertEqual(json.loads(data)['system']['os'],'fixture')
+            sample=(b'latula-binary-'*((34*1024*1024)//14+1))[:34*1024*1024] # above old relay limit
+            _,data=await rpc('/upload/image','POST',sample,'p2p.png');self.assertEqual(json.loads(data)['name'],'input.png');self.assertEqual(hashlib.sha256(self.received[-1][1]).digest(),hashlib.sha256(sample).digest())
+            _,data=await rpc('/prompt','POST',b'{"prompt":{}}');self.assertEqual(json.loads(data)['prompt_id'],self.task)
+            self.media=sample
+            from urllib.parse import urlencode
+            args={'filename':self.name,'subfolder':'test dir','type':'output','task':self.task}
+            response,_=await rpc('/view?'+urlencode(args));self.assertEqual(response['status'],413)
+            response,data=await rpc('/view?'+urlencode(args),limit=2*1024*1024*1024);self.assertEqual(response['status'],200);self.assertEqual(hashlib.sha256(data).digest(),hashlib.sha256(sample).digest())
+            self.assertEqual(sum(x[0]=='prompt' for x in self.received),1)
+        finally:await pc.close()
+
     def test_operation_boundaries(self):
         for method,path in [('GET','/'),('GET','/userdata'),('POST','/interrupt'),('POST','/free'),('POST','/view'),('GET','/history/a/b')]:self.assertFalse(operation(method,path))
         self.assertFalse(operation('GET','/view','filename=a.png&subfolder=../other&type=output&task=task'))

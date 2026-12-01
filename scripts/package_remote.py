@@ -5,7 +5,7 @@ root=Path(__file__).resolve().parents[1]
 version=json.loads((root/'frontend/version.json').read_text())['name']
 output=Path(sys.argv[1]);output.mkdir(parents=True,exist_ok=True)
 package='comfyui_latula_connector'
-common=[root/'remote'/package/n for n in ('__init__.py','connector.py','protocol.py')]
+common=[root/'remote'/package/n for n in ('__init__.py','connector.py','protocol.py','p2p.py','requirements.txt')]
 readme=root/'docs/REMOTE_CONNECTION.md'
 with zipfile.ZipFile(output/f'latula-remote-connector-v{version}.zip','w',zipfile.ZIP_DEFLATED) as z:
     for p in common:z.write(p,package+'/'+p.name)

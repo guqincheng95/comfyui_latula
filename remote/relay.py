@@ -10,6 +10,7 @@ import ssl
 from pathlib import Path
 from aiohttp import web, WSMsgType
 from comfyui_latula_connector.protocol import MAX_BODY, MAX_WIRE, operation
+from comfyui_latula_connector.p2p import validate_offer, ice_urls
 
 
 def create_app(devices):
@@ -47,21 +48,39 @@ def create_app(devices):
         return ws
     async def mobile(request):
         device=authorize(request,'mobile');method=request.method;path='/'+request.match_info['operation'];query=request.raw_path.partition('?')[2]
-        if not operation(method,path,query): raise web.HTTPForbidden()
+        if path=='/p2p/config' and method=='GET' and not query:
+            return web.json_response({'stun_servers':ice_urls(devices[device].get('stun_servers',[]))})
+        offer=path=='/p2p/offer' and method=='POST' and not query
+        if not offer and not operation(method,path,query): raise web.HTTPForbidden()
         ws=connected.get(device)
         if not ws or ws.closed: return web.json_response({'detail':'电脑连接组件离线，请确认 ComfyUI 已启动'},status=503)
         requests=outstanding[device]
         if len(requests)>=4: return web.json_response({'detail':'远程通道繁忙'},status=429)
-        body=await request.read()
+        if offer:
+            if request.content_length is not None and request.content_length>131072: raise web.HTTPRequestEntityTooLarge(max_size=131072,actual_size=request.content_length)
+            data=bytearray()
+            async for chunk in request.content.iter_chunked(16384):
+                data.extend(chunk)
+                if len(data)>131072:raise web.HTTPRequestEntityTooLarge(max_size=131072,actual_size=len(data))
+            try:sdp=validate_offer(json.loads(data)['sdp'])
+            except (ValueError,KeyError,TypeError):raise web.HTTPBadRequest()
+            body=b''
+        else:body=await request.read()
         if connected.get(device) is not ws or ws.closed: return web.json_response({'detail':'电脑连接组件离线'},status=503)
         if len(requests)>=4: return web.json_response({'detail':'远程通道繁忙'},status=429)
         identifier=uuid.uuid4().hex;future=asyncio.get_running_loop().create_future();requests[identifier]=future
         try:
-            await ws.send_json({'id':identifier,'method':method,'path':path,'query':query,'content_type':request.headers.get('Content-Type','application/json'),'body':base64.b64encode(body).decode('ascii')})
-            status,mime,data=await asyncio.wait_for(future,timeout=150)
+            message={'id':identifier,'kind':'p2p_offer','sdp':sdp} if offer else {'id':identifier,'method':method,'path':path,'query':query,'content_type':request.headers.get('Content-Type','application/json'),'body':base64.b64encode(body).decode('ascii')}
+            await ws.send_json(message)
+            status,mime,data=await asyncio.wait_for(future,timeout=20 if offer else 150)
             return web.Response(status=status,body=data,content_type=mime,headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
         except (asyncio.TimeoutError,ConnectionError): return web.json_response({'detail':'电脑响应超时；提交状态不明时请核对队列，不会自动重提'},status=504)
         finally: requests.pop(identifier,None)
+    async def shutdown(app):
+        await asyncio.gather(*(ws.close(code=1001) for ws in list(connected.values())),return_exceptions=True)
+    app.on_shutdown.append(shutdown)
+    async def health(request):return web.json_response({'status':'ok','version':'0.06','p2p_signaling':True})
+    app.router.add_get('/healthz',health)
     app.router.add_get('/latula/v1/agent/{device}',agent)
     app.router.add_route('*','/latula/v1/devices/{device}/{operation:.*}',mobile)
     return app

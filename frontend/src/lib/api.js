@@ -1,5 +1,6 @@
 import { comfyOutputs, copy, materializeGraph, parseWorkflow, resultKind, uid } from './workflow.js'
 import { RUNNINGHUB_ORIGIN, runningHubId, runningHubBody, runningHubResult } from './runninghub.js'
+import { getPeer, peerJSON, remoteRoute, P2P_UPLOAD } from './p2p.js'
 import { remoteHeaders, remoteAddress } from './remote.js'
 import { getRunningHubKey } from './credentials.js'
 import { Capacitor, CapacitorHttp } from '@capacitor/core'
@@ -25,6 +26,7 @@ async function request(url, init = {}, timeout = 20000) {
 async function comfyHeaders(workflow) {return workflow.remote ? remoteHeaders(remoteAddress(workflow.address)) : {}}
 async function comfyRequest(workflow,path,init={},timeout=20000){
  const headers={...init.headers,...await comfyHeaders(workflow)}
+ if(workflow.remote){const peer=await getPeer(workflow.address);if(peer)return peerJSON(peer,path,{method:init.method||'GET',body:init.body})}
  if(workflow.remote&&Capacitor.isNativePlatform()){
   const response=await CapacitorHttp.request({url:workflow.address+path,method:init.method||'GET',headers,data:init.body?JSON.parse(init.body):undefined,responseType:'json',disableRedirects:true,connectTimeout:15000,readTimeout:160000})
   const data=typeof response.data==='string'?JSON.parse(response.data):response.data
@@ -43,7 +45,7 @@ export async function checkConnection(workflow) {
   if (workflow.provider === 'comfy') {
     await comfyRequest(workflow,'/system_stats')
     const info = await comfyRequest(workflow,'/object_info',{},40000)
-    return { objectInfo: info, note: 'ComfyUI 已连接' }
+    return { objectInfo: info, note: 'ComfyUI 已连接'+(workflow.remote?' · '+remoteRoute(workflow.address):'') }
   }
   const health = await request(workflow.address + '/health')
   if (health.status !== 'ok') throw new Error('后端健康检查未通过')
@@ -96,13 +98,14 @@ export async function submitTask(workflow, values, files, update) {
   const media = uploadFields(workflow, files)
   for (let i = 0; i < media.length; i++) {
     const field = media[i]
-    if(workflow.remote && files[field.id].size>30*1024*1024)throw new Error('远程上传单个素材暂限 30 MiB')
     const body = new FormData()
     body.append('image', files[field.id], files[field.id].name)
     body.append('type', 'input')
     body.append('overwrite', 'false')
     update({ status: 'UPLOADING', detail: '上传 ' + (i + 1) + '/' + media.length + ' · ' + field.label, progress: 0 })
-    const result = await upload(workflow.address + '/upload/image', body, progress => update({ progress }),await comfyHeaders(workflow))
+    const peer=workflow.remote?await getPeer(workflow.address):null
+    if(workflow.remote && files[field.id].size>(peer?P2P_UPLOAD:30*1024*1024))throw new Error(peer?'P2P 单素材暂限 500 MiB':'当前为中继模式，单素材限 30 MiB；建立直连后可传更大文件')
+    const result=peer ? await peerJSON(peer,'/upload/image',{method:'POST',body:files[field.id],filename:files[field.id].name,progress:p=>update({progress:p})}) : await upload(workflow.address + '/upload/image', body, progress => update({ progress }),await comfyHeaders(workflow))
     if (!result?.name) throw new Error('素材上传未返回文件名')
     uploaded[field.id] = (result.subfolder ? result.subfolder + '/' : '') + result.name
   }

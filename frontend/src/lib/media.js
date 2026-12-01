@@ -2,10 +2,16 @@ import { Capacitor, CapacitorHttp } from '@capacitor/core'
 import { Filesystem, Directory } from '@capacitor/filesystem'
 import { FileTransfer } from '@capacitor/file-transfer'
 import { Share } from '@capacitor/share'
-import { outputHeaders } from './remote.js'
+import { getPeer, PREVIEW_LIMIT, P2P_DOWNLOAD } from './p2p.js'
+import { outputHeaders, outputAddress } from './remote.js'
 import { saveThumb } from './storage'
 export async function readOutputBlob(output){
  const headers=await outputHeaders(output)
+ if(output.remoteAddress){const peer=await getPeer(outputAddress(output));if(peer){
+  const r=await peer.call('/view'+new URL(output.url).search,{limit:PREVIEW_LIMIT})
+  if(r.status!==200)throw new Error(r.status===413?'文件较大，请使用原文件下载': '远程预览失败，HTTP '+r.status)
+  return r.blob
+ }}
  if(output.remoteAddress&&Capacitor.isNativePlatform()){
   const r=await CapacitorHttp.request({url:output.url,method:'GET',headers,disableRedirects:true,connectTimeout:15000,readTimeout:160000,responseType:'arraybuffer'})
   if(r.status!==200)throw new Error('远程文件暂不可用，HTTP '+r.status)
@@ -23,7 +29,23 @@ export async function downloadOutput(output, onProgress = () => {}) {
   const filename = (output.filename || 'latula-result').replace(/[^a-zA-Z0-9._-]/g, '_')
   if (Capacitor.isNativePlatform()) {
     await Filesystem.mkdir({ path: 'latula', directory: Directory.Cache, recursive: true }).catch(() => {})
-    const target = await Filesystem.getUri({ directory: Directory.Cache, path: 'latula/' + Date.now() + '-' + filename })
+    const path='latula/' + Date.now() + '-' + filename
+    const target = await Filesystem.getUri({ directory: Directory.Cache, path })
+    const peer=output.remoteAddress?await getPeer(outputAddress(output)):null
+    if(peer){
+      try{
+       let first=true
+       const r=await peer.call('/view'+new URL(output.url).search,{limit:P2P_DOWNLOAD,progress:onProgress,sink:async bytes=>{
+        let binary='';for(let i=0;i<bytes.length;i+=16384)binary+=String.fromCharCode(...bytes.subarray(i,i+16384))
+        const chunk={directory:Directory.Cache,path,data:btoa(binary)}
+        if(first){await Filesystem.writeFile(chunk);first=false}else await Filesystem.appendFile(chunk)
+       }})
+       if(r.status!==200)throw new Error('原文件下载失败，HTTP '+r.status)
+       if(first)await Filesystem.writeFile({directory:Directory.Cache,path,data:''})
+       const stat=await Filesystem.stat({directory:Directory.Cache,path});if(stat.size!==r.bytes)throw new Error('文件保存不完整')
+      }catch(error){await Filesystem.deleteFile({directory:Directory.Cache,path}).catch(()=>{});throw error}
+      await Share.share({title:'拉图 · 保存或分享作品',url:target.uri,dialogTitle:'选择保存位置或分享应用'});return
+    }
     const listener = await FileTransfer.addListener('progress', event => { if (event.contentLength > 0) onProgress(Math.round(event.bytes / event.contentLength * 100)) })
     try {
       await FileTransfer.downloadFile({ url: output.url, path: target.uri, progress: true, headers: await outputHeaders(output), disableRedirects: !!output.remoteAddress })

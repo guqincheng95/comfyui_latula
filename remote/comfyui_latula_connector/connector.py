@@ -18,11 +18,19 @@ async def limited(response):
             raise ValueError('远程单文件超过 32 MiB')
     return bytes(data)
 
-async def execute(session, origin, call):
+async def authorized_view(session,origin,query):
+    # Caller must first validate the path/query with operation().
+    args={k:v[0] for k,v in parse_qs(query,keep_blank_values=True).items()};task=args.pop('task')
+    async with session.get(origin+'/history/'+task,allow_redirects=False) as response:
+        history=json.loads(await limited(response)).get(task,{})
+    allowed=any(isinstance(item,dict) and item.get('filename')==args['filename'] and item.get('subfolder','')==args['subfolder'] and item.get('type','output')==args['type'] for node in history.get('outputs',{}).values() for category in ('images','gifs','videos','audio') for item in node.get(category,[]))
+    return urlencode(args) if allowed else None
+
+async def execute(session, origin, call, *, body=None):
     method, path, query = call['method'], call['path'], call.get('query','')
     if not operation(method, path, query):
         return 403, 'application/json', b'{"detail":"operation not permitted"}'
-    body = base64.b64decode(call.get('body',''), validate=True)
+    if body is None:body = base64.b64decode(call.get('body',''), validate=True)
     if len(body)>MAX_BODY: raise ValueError('body too large')
     content_type = call.get('content_type','application/json')
     if path == '/queue' and method == 'POST':
@@ -34,13 +42,8 @@ async def execute(session, origin, call):
             if not any(item[1]==data['delete'][0] for item in queue.get('queue_pending',[])):
                 return 409,'application/json',b'{"detail":"task is no longer queued"}'
     if path == '/view':
-        args = {k:v[0] for k,v in parse_qs(query,keep_blank_values=True).items()}
-        task = args.pop('task')
-        async with session.get(origin+'/history/'+task,allow_redirects=False) as response:
-            history = json.loads(await limited(response)).get(task,{})
-        allowed = any(isinstance(item,dict) and item.get('filename')==args['filename'] and item.get('subfolder','')==args['subfolder'] and item.get('type','output')==args['type'] for node in history.get('outputs',{}).values() for category in ('images','gifs','videos','audio') for item in node.get(category,[]))
-        if not allowed: return 404,'application/json',b'{"detail":"result not found in task history"}'
-        query = urlencode(args)
+        query=await authorized_view(session,origin,query)
+        if query is None:return 404,'application/json',b'{"detail":"result not found in task history"}'
     # Upload through a constrained multipart parser, rebuilding a single input file.
     if path == '/upload/image':
         from email.parser import BytesParser
@@ -67,7 +70,14 @@ async def run(config, *, allow_test_http=False):
         raise ValueError('连接配置无效：需要 HTTPS 中继、设备 ID 和本地 ComfyUI 端口')
     origin=f'http://127.0.0.1:{port}'
     timeout=aiohttp.ClientTimeout(total=150,connect=15)
+    from .p2p import PeerManager
     async with aiohttp.ClientSession(timeout=timeout,trust_env=False) as session:
+        peers=PeerManager(session,origin,config.get('stun_servers',[]))
+        try:
+            await connect_loop(session,relay,device,token,origin,peers)
+        finally:await peers.close()
+
+async def connect_loop(session,relay,device,token,origin,peers):
         while True:
             try:
                 async with session.ws_connect(relay+'/latula/v1/agent/'+device,headers={'Authorization':'Bearer '+token},heartbeat=20,max_msg_size=MAX_WIRE,autoclose=True) as ws:
@@ -75,7 +85,10 @@ async def run(config, *, allow_test_http=False):
                     # Bounded concurrency; only the local API is reachable.
                     pending=set()
                     async def respond(call):
-                        try: status,mime,body=await execute(session,origin,call)
+                        try:
+                            if call.get('kind')=='p2p_offer':
+                                answer=await peers.offer(call['sdp']);status,mime,body=200,'application/json',json.dumps({'sdp':answer,'type':'answer'}).encode()
+                            else:status,mime,body=await execute(session,origin,call)
                         except Exception: status,mime,body=502,'application/json',b'{"detail":"local ComfyUI request failed or exceeded size limit"}'
                         await ws.send_json({'id':call['id'],'status':status,'content_type':mime,'body':base64.b64encode(body).decode('ascii')})
                     try:

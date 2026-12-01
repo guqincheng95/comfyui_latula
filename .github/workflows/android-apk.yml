@@ -59,7 +59,7 @@ jobs:
           LATULA_ANDROID_SIGNING: ${{ secrets.LATULA_ANDROID_SIGNING }}
         run: |
           pip install cryptography
-          pip install -r remote/requirements.txt
+          pip install -r remote/requirements.txt -r remote/comfyui_latula_connector/requirements.txt
           python -m unittest discover -s remote/tests -v
           python scripts/android_signing.py restore --directory "$RUNNER_TEMP/latula-signing"
       - name: Install, verify and build
@@ -72,9 +72,11 @@ jobs:
           npx playwright install --with-deps chromium
           python tests/protocol-server.py > /tmp/latula-fixture.log 2>&1 &
           FIXTURE_PID=$!
-          trap 'kill "$FIXTURE_PID" 2>/dev/null || true' EXIT
+          python ../remote/tests/integration-fixture.py > /tmp/latula-p2p-fixture.log 2>&1 &
+          PEER_PID=$!
+          trap 'kill "$FIXTURE_PID" "$PEER_PID" 2>/dev/null || true' EXIT
           node tests/ui-check.mjs
-          kill "$FIXTURE_PID"
+          kill "$FIXTURE_PID" "$PEER_PID"
           trap - EXIT
           npx cap add android
           python ../scripts/configure_android.py
@@ -125,7 +127,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install websocket-client -r remote/requirements.txt
+      - run: pip install websocket-client -r remote/requirements.txt -r remote/comfyui_latula_connector/requirements.txt
       - name: Enable hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

@@ -11,6 +11,7 @@ import { buildUIModules } from './lib/ui-modules'
 import MaskEditor from './components/MaskEditor.vue'
 import TaskThumb from './components/TaskThumb.vue'
 import RemotePreview from './components/RemotePreview.vue'
+import { P2P_UPLOAD, remoteRoute, dropPeer } from './lib/p2p'
 import { remoteAddress, saveRemotePairing, removeRemotePairing } from './lib/remote'
 import { assembleWorkflow, copy, defaults, DISPLAY_VERSION, normalizeAddress, parseWorkflow, STATUS, TERMINAL, uid, validateValues } from './lib/workflow'
 import { loadConfig, saveConfig, loadTasks, saveTask, removeTask, clearThumbs } from './lib/storage'
@@ -132,11 +133,11 @@ function switchConnection(workflow,remote){
 }
 async function prepareRemote(workflow){
   if(workflow.remote && pairingInput.value.trim()){
-    workflow.address=await saveRemotePairing(pairingInput.value);pairingInput.value='';workflow.connection='unchecked'
+    workflow.address=await saveRemotePairing(pairingInput.value);dropPeer(workflow.address);pairingInput.value='';workflow.connection='unchecked'
   }
 }
 async function unpairRemote(workflow){
-  try{await removeRemotePairing(workflow.address);workflow.connection='unchecked';notify('本机配对已清除，请重新填写配对信息')}catch(error){notify(error.message)}
+  try{await removeRemotePairing(workflow.address);dropPeer(workflow.address);workflow.connection='unchecked';notify('本机配对已清除，请重新填写配对信息')}catch(error){notify(error.message)}
 }
 function normalizeWorkflow(workflow) {
   if (workflow.provider === 'runninghub') {
@@ -283,7 +284,7 @@ watch(values, () => {
   config.drafts[active.value.id] = copy(values); deferredSave()
 }, { deep: true })
 function chooseFile(field, file) {
-  if (file && file.size > 200 * 1024 * 1024) { notify('0.01 单个素材暂限 200 MB'); return }
+  if (file && file.size > (active.value?.remote?P2P_UPLOAD:200*1024*1024)) { notify('单个素材超出当前模式大小限制'); return }
   files[field.id] = file
   delete files[field.id + '::$mask']; delete values[field.id + '::$mask']
 }
@@ -475,7 +476,7 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); clearTimeout(saveTimer); clearT
               <div class="section-heading"><h2>{{ draft.provider === 'runway' ? 'Runway 配置' : '工作流装配台' }}</h2><button class="text-button" @click="draft = null">返回列表</button></div>
               <div class="field-group"><label for="workflow-name">工作流名称</label><input id="workflow-name" v-model="draft.name" maxlength="60" /></div>
               <div v-if="draft.provider==='comfy'" class="field-group"><label for="connection-mode">连接方式</label><select id="connection-mode" :value="draft.remote?'remote':'direct'" :disabled="testing" @change="switchConnection(draft,$event.target.value==='remote')"><option value="direct">直接访问 · 局域网 / 云端</option><option value="remote">拉图远程电脑</option></select></div><div v-if="draft.provider !== 'runninghub' && !draft.remote" class="field-group"><label for="workflow-address">{{ draft.provider === 'comfy' ? 'ComfyUI 服务地址' : 'Runway 后端地址' }}</label><input id="workflow-address" v-model="draft.address" placeholder="例如 http://192.168.1.8:8188" inputmode="url" /><small>填写电脑局域网 IP 或云端域名。手机里的 127.0.0.1 指手机自身；电脑通常需开启局域网监听。</small></div>
-              <section v-if="draft.remote" class="branch-picker"><h3>拉图远程配对</h3><p class="muted">电脑端安装拉图连接组件，连接已部署的 HTTPS 中继。手机无需安装 VPN；电脑须保持 ComfyUI 运行。</p><div class="field-group"><label for="remote-pair">手机配对 JSON</label><input id="remote-pair" :disabled="testing" type="password" v-model="pairingInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴 phone-pairing.json 的完整内容"/><small>凭据保存在本机加密存储，不写入任务和工作流。</small></div><p v-if="draft.address" class="muted">已配置：{{ draft.address }}</p><button v-if="draft.address" class="text-button" @click="unpairRemote(draft)">清除本机配对</button><p class="muted">远程上传单素材暂限 30 MiB，下载单文件暂限 32 MiB；无公网中继地址时无法异地访问。</p></section>
+              <section v-if="draft.remote" class="branch-picker"><h3>拉图远程配对</h3><p class="muted">电脑端安装拉图连接组件，手机优先建立 P2P；直连失败自动使用 HTTPS 中继。手机无需 VPN。</p><div class="field-group"><label for="remote-pair">手机配对 JSON</label><input id="remote-pair" :disabled="testing" type="password" v-model="pairingInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴 phone-pairing.json 的完整内容"/><small>凭据保存在本机加密存储，不写入任务和工作流。</small></div><p v-if="draft.address" class="muted">已配置：{{ draft.address }}</p><button v-if="draft.address" class="text-button" @click="unpairRemote(draft)">清除本机配对</button><p class="muted">P2P 上传目标 500 MiB、原文件下载目标 2 GiB；中继仍限 30/32 MiB。实际容量受电脑端配置和存储影响；无公网中继地址时无法异地访问。</p></section>
               <template v-if="draft.provider === 'runninghub'">
                 <p class="muted">RunningHub · 官方平台 API。保留完整工作流，在运行页控制执行路径。</p>
                 <div class="field-group"><label for="runninghub-workflow">工作流链接或 ID</label><input id="runninghub-workflow" v-model="draft.workflowId" inputmode="url" placeholder="https://www.runninghub.cn/workflow/数字ID" /><small>支持完整网页链接，自动去除来源参数。接口域名固定为 www.runninghub.cn。</small></div>
@@ -495,7 +496,7 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); clearTimeout(saveTimer); clearT
 
           <template v-else-if="page === 'workbench'">
             <template v-if="active">
-              <section class="intro"><GameIcon name="book" :size="35" /><div><h2>{{ active.name }}</h2><p>{{ providerName(active) }} · 一份工作流，自由切换执行模块</p></div><button class="icon-button" aria-label="编辑当前工作流" @click="edit(active); page = 'assemble'"><GameIcon name="gear" /></button></section>
+              <section class="intro"><GameIcon name="book" :size="35" /><div><h2>{{ active.name }}</h2><p>{{ providerName(active) }} · {{ active.remote ? remoteRoute(active.address) : "一份工作流，自由切换执行模块" }}</p></div><button class="icon-button" aria-label="编辑当前工作流" @click="edit(active); page = 'assemble'"><GameIcon name="gear" /></button></section>
               <section v-if="active.runtime" class="parchment runtime-panel"><div class="section-heading"><div><h3>运行模块</h3><small>点击道具切换功能；勾选可组合输出。切换保留参数和已选素材。</small></div><GameIcon name="gear" /></div>
                 <div class="module-rack"><article v-for="module in modules" :key="module.id" :data-output-id="module.id" class="module-item" :class="{selected:active.runtime.outputs.includes(module.id)}"><button :disabled="busy" :aria-label="'切换模块 ' + (active.branchNames[module.id] || module.label)" :aria-pressed="active.runtime.outputs.includes(module.id)" @click="activateModule(module.id)"><span class="module-prop"><GameIcon name="book" :size="32" /></span><strong>{{ active.branchNames[module.id] || module.label }}</strong><small>{{ active.runtime.outputs.includes(module.id) ? '已启用' : '已停用' }}</small></button><label class="check-label"><input type="checkbox" :aria-label="'启用输出 ' + module.id" :checked="active.runtime.outputs.includes(module.id)" :disabled="busy" @change="toggleModule(module.id,$event.target.checked)" />参与运行</label></article></div>
                 <details><summary>模块命名与旁路控制</summary><div v-for="module in modules" :key="'name-'+module.id" class="field-group"><label :for="'module-name-'+module.id">{{ module.label }}</label><input :id="'module-name-'+module.id" v-model="active.branchNames[module.id]" :disabled="busy" placeholder="模块显示名称" @change="persist" /></div><div v-for="node in runtimeNodes" :key="node.id" class="node-state"><span>{{ node.label }}<small>节点 {{ node.id }}</small></span><select :aria-label="'节点 ' + node.id + '运行状态'" :value="active.runtime.nodeModes[node.id] || 'enabled'" :disabled="busy" @change="active.runtime.nodeModes[node.id] = $event.target.value; persist()"><option value="enabled">启用</option><option value="bypass" :disabled="!node.canBypass">{{ node.canBypass ? '旁路（透传连线）' : '旁路需完整端口定义' }}</option><option value="muted">停用</option></select></div><small>旁路会重接上游同类型端口；无法唯一匹配时不会猜测。停用被当前路径依赖的节点会阻止提交。</small></details>
@@ -550,7 +551,7 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); clearTimeout(saveTimer); clearT
             <section class="parchment"><h2>技术与美术</h2><p class="muted">Vue、Capacitor 及官方原生插件；ComfyUI 原生 API。参考 ComfyChair、ComfyUIMobileApp、Comfy Remote 的工作流与任务组织思路，本版未复制它们的源码。美术使用本项目确定的夜景三猫方案。</p><a href="/third-party-notices.txt" target="_blank" rel="noopener">查看第三方组件许可 ↗</a></section>
           </template>
           <template v-else-if="page === 'updates'">
-            <section class="parchment"><span class="badge">v{{ DISPLAY_VERSION }}</span><h2>月夜港湾 · 云端工坊</h2><ul><li>新增拉图远程电脑配对（需部署 HTTPS 中继和电脑连接组件）</li><li>运行页统一为图片输入、提示词、采样与图片输出模块</li><li>其余参数按原节点收进高级设置，展开才显示</li><li>节点定义驱动控件、多图参考与遮罩画板</li><li>完整工作流在运行页切换模块、节点旁路和多输出组合</li><li>Android Keystore 加密保存平台密钥，与任务记录分离</li><li>三猫工坊主页与统一的木质金边界面</li><li>ComfyUI API 工作流导入与模块化自动装配</li><li>素材上传、任务状态与返回前台恢复查询</li><li>图片 / 视频图鉴、收藏与参数复用</li><li>保留原有 Runway 动作迁移</li></ul><p class="muted">安装包在仓库 Releases 中下载；保持固定签名，可覆盖更新。暂未配置应用内自动更新源。</p><a class="wood-button" href="https://github.com/guqincheng95/comfyui_latula/releases" target="_blank" rel="noopener">下载安装包</a></section>
+            <section class="parchment"><span class="badge">v{{ DISPLAY_VERSION }}</span><h2>月夜港湾 · 云端工坊</h2><ul><li>新增 P2P 优先直连及二进制分段传输；失败时走 HTTPS 中继</li><li>新增拉图远程电脑配对（需部署 HTTPS 中继和电脑连接组件）</li><li>运行页统一为图片输入、提示词、采样与图片输出模块</li><li>其余参数按原节点收进高级设置，展开才显示</li><li>节点定义驱动控件、多图参考与遮罩画板</li><li>完整工作流在运行页切换模块、节点旁路和多输出组合</li><li>Android Keystore 加密保存平台密钥，与任务记录分离</li><li>三猫工坊主页与统一的木质金边界面</li><li>ComfyUI API 工作流导入与模块化自动装配</li><li>素材上传、任务状态与返回前台恢复查询</li><li>图片 / 视频图鉴、收藏与参数复用</li><li>保留原有 Runway 动作迁移</li></ul><p class="muted">安装包在仓库 Releases 中下载；保持固定签名，可覆盖更新。暂未配置应用内自动更新源。</p><a class="wood-button" href="https://github.com/guqincheng95/comfyui_latula/releases" target="_blank" rel="noopener">下载安装包</a></section>
           </template>
           <footer class="page-footer">拉图 · 每一次灵感，都有归处 <span>v{{ DISPLAY_VERSION }}</span></footer>
         </main>

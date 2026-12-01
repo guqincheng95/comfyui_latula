@@ -236,6 +236,7 @@ try:
     js("(()=>{const input=document.querySelector('input[aria-label=\"导入 API 工作流文件\"]');const d=new DataTransfer();d.items.add(new File([JSON.stringify(" + json.dumps(graph,ensure_ascii=False) + ")],'remote-test.json',{type:'application/json'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()")
     wait_text('素材输入');click('测试连接 · 完善自动装配');wait_text('节点字段已更新')
     field('工作流名称','拉图远程安装验证');click('保存并装配');wait_text('进入工作流');click('进入工作流');wait_text('正向提示词')
+    print('Android remote route:',js("document.querySelector('.intro p')?.textContent"),flush=True)
     field('正向提示词','远程通道原生测试');choose_image('参考图片','remote.png')
     click('提交工作流');wait_text('已完成');click('查看任务');wait_text('使用相同参数')
     for _ in range(120):

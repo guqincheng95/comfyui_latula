@@ -10,9 +10,9 @@
 
 拉图是 ComfyUI / AI API 的便捷操作前端。模型推理和图片、视频生成在用户连接的电脑或云端服务中完成。
 
-## 远程连接 0.05（自建验证）
+## 远程连接 0.06（P2P 优先验证）
 
-新增拉图电脑插件、HTTPS 中继和 APK 内置配对。详见 [远程连接部署说明](docs/REMOTE_CONNECTION.md)。需要自有公网中继；未配置时直接使用原局域网/云端接口。
+支持 WebRTC P2P 优先、HTTPS 中继兜底、电脑插件和 APK 内置配对。详见 [远程连接部署说明](docs/REMOTE_CONNECTION.md)。需要自有公网 HTTPS 信令和 STUN；未配置时直接使用原局域网/云端接口。
 
 [电脑插件 ZIP](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.05/latula-remote-connector-v0.05.zip) · [中继服务 ZIP](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.05/latula-remote-relay-v0.05.zip)
 
