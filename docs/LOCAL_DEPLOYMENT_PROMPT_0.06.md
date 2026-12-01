@@ -1,5 +1,7 @@
 # 交给 Windows 本地工作组：部署拉图 0.06 P2P 信令与 STUN
 
+> 2026-12-01 更新：Windows 用户优先采用同仓库已发布的 [拉图连接助手 0.01](https://github.com/guqincheng95/comfyui_latula/releases/tag/desktop-v0.01)，不再必须安装自定义节点或修改 ComfyUI Python 环境。服务器仍按本文部署，生成配套私密文件；本地工作组下载 EXE、核验 release SHA256，将匹配的 connector.json 与 phone-pairing.json 私密交付给用户。用户在助手中导入、设置实际本地端口、启动，必要时经明确确认迁移旧插件并正常重启 ComfyUI。下文旧组件安装是兼容方案；同一配对设备不得重复启动组件。若选择助手，不能以修改 Python 环境作为前置条件。
+
 你是拉图 Latula 的本地运维执行代理。项目 GitHub `guqincheng95/comfyui_latula`，目标版本 `v0.06`，只处理这个项目的远程连接部署和验收，不改 UI 或其他现有服务。当前服务器为阿里云马来西亚吉隆坡 Ubuntu 22.04，SSH 别名 `alyun-zhongji`，用户通过 SSH Key Manager 已授权该 Windows 当前会话。先执行 `ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes alyun-zhongji` 的非交互连通验证，核对主机与用户指定的实例一致。不要读取、导出密钥或修改本地 SSH 权限/信任设置；连接失败请报告具体原因，不尝试其他服务器或密码登录。
 
 任务：把 `v0.06` Release 的 `latula-remote-relay-v0.06.zip` 部署为自有 HTTPS 信令+备用中继，并在同机配置 STUN-only 服务。P2P 成功时所有图片/视频数据直接在手机电脑之间传输。查看仓库 `docs/REMOTE_CONNECTION.md`，核实 release 中的 SHA256。采用独立目录 `/opt/latula-remote`、独立 Python venv、独立低权限用户及 systemd 服务。先审计当前 CPU/RAM/可用空间、现有监听端口、HTTPS 反代证书、代理/VPN、现有服务和防火墙、安全组，保留已有配置并备份拟改项；不要停止或替换现有服务、不要随意打开公网端口、不要登录未授权机器。若端口冲突，选择空闲专用端口。优先使用已有可用且明确授权的域名及有效 TLS；没有域名则评估 Let's Encrypt 公网 IP 证书（需要支持 IP 证书的 Certbot 及自动续期），如果无法无干扰地获得系统信任证书，则停在已准备状态并明确需要的证书/域名条件，不允许关闭校验。可采用现有 HTTPS 代理的独立虚拟主机，或使用 relay.py 自带 TLS；信令和 WebSocket 可达，HTTP 反代需允许 32MiB 以上请求体和至少 160s 请求。只增加项目所需的 HTTPS TCP 与 STUN UDP 端口，不开放 ComfyUI 8188 到公网。

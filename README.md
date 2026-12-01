@@ -18,7 +18,7 @@
 
 ## Windows 子应用 · 拉图连接助手
 
-独立的桌面便携程序，内置 0.06 连接协议与运行环境，不要求用户安装 Python 或编辑自定义节点。支持导入配对、DPAPI 加密、启停、P2P 会话状态、诊断、系统托盘与旧插件迁移。独立版本 `desktop-v0.01`（构建验证中）；[使用指南与源码](desktop/README.md)。不影响手机 APK 更新及签名。
+独立的桌面便携程序，内置 0.06 连接协议与运行环境，不要求用户安装 Python 或编辑自定义节点。支持导入配对、DPAPI 加密、启停、P2P 会话状态、诊断、系统托盘与旧插件迁移。独立版本 `desktop-v0.01`（已发布）；**[下载 Windows 连接助手 EXE](https://github.com/guqincheng95/comfyui_latula/releases/download/desktop-v0.01/Latula-Connector-Assistant-v0.01.exe)** · [使用指南与源码](desktop/README.md)。不影响手机 APK 更新及签名。
 
 ## 已实现
 

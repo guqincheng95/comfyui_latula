@@ -1,5 +1,7 @@
 # 拉图远程连接 · 0.06 P2P 优先验证版
 
+> **Windows 用户的新入口（2026-12-01）：** [拉图连接助手 0.01 EXE](https://github.com/guqincheng95/comfyui_latula/releases/download/desktop-v0.01/Latula-Connector-Assistant-v0.01.exe) 已发布，内置 0.06 协议及依赖。服务器仍按本指南部署，生成匹配的 connector.json 与 phone-pairing.json，使用助手的「导入配对资料」，选择实际 ComfyUI 本地端口，启动连接即可，无需手动安装 Python 或 custom_nodes。既有插件迁移见 [Windows 助手指南](../desktop/README.md)；不得同时运行两套组件。下文的独立插件安装流程保留为兼容方式。
+
 ## 架构与网络条件
 
 拉图手机端与 ComfyUI 组件通过自有 HTTPS 信令协商 WebRTC；双方使用指定的 STUN 服务获取网络候选地址。成功时工作流请求、图像及结果经加密数据通道直接传输，**海外节点只协商连接**。P2P 无法建立时自动退回 0.05 的专用 HTTPS 中继。没有通用 TCP/SSH 转发、VPN、远程桌面或任意文件访问功能。当前不使用 TURN，备用为已实现的 HTTPS 数据转发。
