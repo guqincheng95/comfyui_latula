@@ -16,6 +16,10 @@
 
 [电脑插件 ZIP](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.06/latula-remote-connector-v0.06.zip) · [中继服务 ZIP](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.06/latula-remote-relay-v0.06.zip)
 
+## Windows 子应用 · 拉图连接助手
+
+独立的桌面便携程序，内置 0.06 连接协议与运行环境，不要求用户安装 Python 或编辑自定义节点。支持导入配对、DPAPI 加密、启停、P2P 会话状态、诊断、系统托盘与旧插件迁移。独立版本 `desktop-v0.01`（构建验证中）；[使用指南与源码](desktop/README.md)。不影响手机 APK 更新及签名。
+
 ## 已实现
 
 - 工作运行页统一为图片输入、提示词、采样与图片输出；其余控件按原节点折叠在高级设置，展开后显示。
