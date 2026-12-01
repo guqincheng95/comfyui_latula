@@ -1,0 +1,26 @@
+name: Keep Android as default release
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-index.yml']
+  workflow_run:
+    workflows: ['Build Latula Windows Connector']
+    types: [completed]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  android-latest:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Keep the newest stable Android version as repository Latest
+        run: |
+          # Only set release metadata; never replace release assets or run code from artifacts.
+          TAG=$(gh release list --limit 100 --exclude-drafts --exclude-pre-releases --json tagName --jq '.[].tagName' | grep -E '^v[0-9]+(\.[0-9]+)+$' | sort -V | tail -n1)
+          test -n "$TAG"
+          gh release edit "$TAG" --latest
+          echo "Default Android release: $TAG"
