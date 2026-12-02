@@ -189,7 +189,7 @@ try:
     assert js("document.getElementById('field-9::ckpt_name')===null")
     js("document.querySelector('.advanced-modules').open=true")
     wait_text('节点 9 ·')
-    js("document.querySelector('.advanced-node[data-node-id=\"9\"]').open=true")
+    js("document.querySelector('.advanced-node[data-node-id=\"9\"] .advanced-node-toggle').click()")
     for _ in range(40):
         if js("document.getElementById('field-9::ckpt_name')!==null"):break
         time.sleep(0.1)
