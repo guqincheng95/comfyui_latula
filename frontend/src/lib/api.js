@@ -36,15 +36,26 @@ async function comfyRequest(workflow,path,init={},timeout=20000){
  return request(workflow.address+path,{...init,headers,redirect:workflow.remote?'error':undefined},workflow.remote?Math.max(timeout,160000):timeout)
 }
 const postJSON = data => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) })
-export async function checkConnection(workflow) {
+const remoteDefinitions = new Map()
+const DEFINITION_TTL = 5 * 60 * 1000
+
+export async function checkConnection(workflow, { reuseDefinitions = false } = {}) {
   if (workflow.provider === 'runninghub') {
     const result = await runningHubRequest('/api/openapi/getJsonApiFormat', { workflowId: runningHubId(workflow.workflowId) })
     const graph = parseWorkflow(result.data?.prompt)
     return { graph, note: 'RunningHub 已连接，工作流可读取' }
   }
   if (workflow.provider === 'comfy') {
+    const address = workflow.remote ? remoteAddress(workflow.address) : ''
+    const cached = address && remoteDefinitions.get(address)
+    if (reuseDefinitions && cached && Date.now() - cached.checkedAt < DEFINITION_TTL) return { objectInfo: cached.info }
+    if (address) remoteDefinitions.delete(address)
     await comfyRequest(workflow,'/system_stats')
     const info = await comfyRequest(workflow,'/object_info',{},40000)
+    if (address) {
+      remoteDefinitions.set(address, { info, checkedAt: Date.now() })
+      if (remoteDefinitions.size > 3) remoteDefinitions.delete(remoteDefinitions.keys().next().value)
+    }
     return { objectInfo: info, note: 'ComfyUI 已连接'+(workflow.remote?' · '+remoteRoute(workflow.address):'') }
   }
   const health = await request(workflow.address + '/health')
@@ -103,7 +114,7 @@ export async function submitTask(workflow, values, files, update) {
     body.append('type', 'input')
     body.append('overwrite', 'false')
     update({ status: 'UPLOADING', detail: '上传 ' + (i + 1) + '/' + media.length + ' · ' + field.label, progress: 0 })
-    const peer=workflow.remote?await getPeer(workflow.address):null
+    const peer=workflow.remote?await getPeer(workflow.address,{waitForDirect:files[field.id].size>30*1024*1024}):null
     if(workflow.remote && files[field.id].size>(peer?P2P_UPLOAD:30*1024*1024))throw new Error(peer?'P2P 单素材暂限 500 MiB':'当前为中继模式，单素材限 30 MiB；建立直连后可传更大文件')
     const result=peer ? await peerJSON(peer,'/upload/image',{method:'POST',body:files[field.id],filename:files[field.id].name,progress:p=>update({progress:p})}) : await upload(workflow.address + '/upload/image', body, progress => update({ progress }),await comfyHeaders(workflow))
     if (!result?.name) throw new Error('素材上传未返回文件名')

@@ -9,7 +9,7 @@ let live = true
 onMounted(async () => {
   if (!props.output) return
   try {
-    const blob = await getThumb(thumbKey(props.task, props.output)) || await captureThumb(props.task, props.output)
+    const blob = await getThumb(thumbKey(props.task, props.output)) || (!props.output.remoteAddress && await captureThumb(props.task, props.output))
     if (blob && live) src.value = URL.createObjectURL(blob)
   } catch {}
 })

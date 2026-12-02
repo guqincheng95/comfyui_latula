@@ -6,7 +6,13 @@ export const P2P_UPLOAD=500*1024*1024, P2P_DOWNLOAD=2*1024*1024*1024, PREVIEW_LI
 const BLOCK=16*1024, WINDOW=512*1024
 const routes=reactive({}), peers=new Map()
 export function remoteRoute(address){return routes[address]||'尚未连接'}
-export function dropPeer(address){const entry=peers.get(address);entry?.peer?.close();entry?.pc?.close();peers.delete(address);delete routes[address]}
+export function dropPeer(address){
+ const entry=peers.get(address)
+ peers.delete(address)
+ entry?.peer?.close()
+ entry?.pc?.close()
+ delete routes[address]
+}
 async function signal(address,path,body){
  const headers={...await remoteHeaders(address),'Content-Type':'application/json'}
  if(Capacitor.isNativePlatform()){
@@ -29,6 +35,7 @@ function eventReady(target,name,ready,ms){
 }
 async function connect(address,entry){
  const config=await signal(address,'/p2p/config')
+ if(peers.get(address)!==entry)throw new Error('连接已关闭')
  if(!Array.isArray(config.stun_servers)||config.stun_servers.length>4||config.stun_servers.some(s=>typeof s!=='string'||!/^stun:[^\s/@?#]+$/.test(s)))throw new Error('信令配置无效')
  const pc=new RTCPeerConnection({iceServers:config.stun_servers.map(urls=>({urls}))});entry.pc=pc
  try{
@@ -40,19 +47,28 @@ async function connect(address,entry){
   await eventReady(channel,'open',()=>channel.readyState==='open',10000)
   if(peers.get(address)!==entry)throw new Error('连接已关闭')
   entry.peer=new DataPeer(pc,channel,()=>{if(peers.get(address)===entry){peers.delete(address);routes[address]='直连断开'}})
-  routes[address]='P2P 直连';return entry.peer
+  return entry.peer
  }catch(error){pc.close();throw error}
 }
-export async function getPeer(value){
- const address=remoteAddress(value);await remoteHeaders(address)
- if(typeof globalThis.RTCPeerConnection!=='function'){routes[address]='HTTPS 中继';return null}
- const prior=peers.get(address)
- if(prior?.peer?.isOpen)return prior.peer
- if(prior?.pending)return prior.pending
- if(prior?.retryAt>Date.now()){routes[address]='HTTPS 中继';return null}
- const entry={};peers.set(address,entry);routes[address]='正在建立 P2P'
- entry.pending=(async()=>{try{return await connect(address,entry)}catch{if(peers.get(address)===entry){routes[address]='HTTPS 中继';entry.retryAt=Date.now()+45000}return null}finally{entry.pending=null}})()
- return entry.pending
+// Interactive requests use a ready channel or go straight to the relay.
+// Larger uploads can wait for a channel because the relay cannot accept them.
+export async function getPeer(value,{waitForDirect=false}={}){
+ const address=remoteAddress(value)
+ await remoteHeaders(address)
+ let entry=peers.get(address)
+ if(typeof globalThis.RTCPeerConnection==='function'&&!entry?.peer?.isOpen&&!entry?.pending&&!(entry?.retryAt>Date.now())){
+  entry={}
+  peers.set(address,entry)
+  const attempt=entry
+  attempt.pending=connect(address,attempt).catch(()=>{
+   attempt.retryAt=Date.now()+45000
+   return null
+  }).finally(()=>{attempt.pending=null})
+ }
+ if(waitForDirect&&entry?.pending)await entry.pending
+ const peer=peers.get(address)===entry&&entry?.peer?.isOpen?entry.peer:null
+ if(peers.get(address)===entry)routes[address]=peer?'P2P 直连':'HTTPS 中继'
+ return peer
 }
 // Exactly one application request per peer; bounded receive windows get ACKed only after the sink writes.
 export class DataPeer{

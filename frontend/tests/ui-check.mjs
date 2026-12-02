@@ -167,13 +167,25 @@ assert.equal(await page.getByLabel('RunningHub API Key',{exact:true}).inputValue
 assert.equal(await page.locator('[data-output-id="10"] > button').getAttribute('aria-pressed'),'true')
 assert.deepEqual(errors,[])
 console.log('PASS: ComfyUI upload/result/history, 360/390/430px layouts; universal unknown-node schema, in-workbench module switch retains drafts/files, real typed bypass, two reference images, sampler/model dropdowns, mask brush/undo/clear/invert PNG pixels, linked MASK upload, single create on double tap, snapshots and reload persistence. No paid generation.')
-// Actual browser WebRTC session via the first-party fixture. HTTP is used only for SDP signaling.
-const signalPaths=[]
+// Hold the WebRTC answer while the initial HTTPS checks complete, then exercise actual P2P.
+const signalPaths=[], relayPaths=[]
+let releaseOffer
+const offerGate=new Promise(resolve=>{releaseOffer=resolve})
+await page.evaluate(()=>{
+ const createChannel=RTCPeerConnection.prototype.createDataChannel
+ RTCPeerConnection.prototype.createDataChannel=function(...args){
+  const channel=createChannel.apply(this,args)
+  channel.addEventListener('open',()=>{window.__latulaDirectReady=true})
+  return channel
+ }
+})
 await page.route('https://relay.example.invalid/**',async route=>{
  const request=route.request(),u=new URL(request.url()),headers={'Access-Control-Allow-Origin':'http://127.0.0.1:5173','Access-Control-Allow-Headers':'Authorization, Content-Type','Access-Control-Allow-Methods':'GET,POST,OPTIONS'}
  if(request.method()==='OPTIONS'){await route.fulfill({status:204,headers});return}
- assert.ok(u.pathname.endsWith('/p2p/config')||u.pathname.endsWith('/p2p/offer'),'unexpected media/API through signaling relay: '+u.pathname)
- signalPaths.push(u.pathname)
+ if(u.pathname.endsWith('/p2p/config')||u.pathname.endsWith('/p2p/offer')) {
+  signalPaths.push(u.pathname)
+  if(u.pathname.endsWith('/p2p/offer'))await offerGate
+ } else relayPaths.push(u.pathname.split('/').pop())
  const response=await route.fetch({url:'http://127.0.0.1:5174'+u.pathname,headers:{...request.headers(),host:'127.0.0.1:5174'}})
  await route.fulfill({response,headers:{...response.headers(),...headers}})
 })
@@ -183,7 +195,10 @@ await page.getByRole('button',{name:'配对远程电脑',exact:true}).click()
 await page.getByLabel('手机配对 JSON',{exact:true}).fill(JSON.stringify({address:'https://relay.example.invalid/latula/v1/devices/fixture-device',token:'fixture-mobile-'+'x'.repeat(32)}))
 await page.getByLabel('导入 API 工作流文件').setInputFiles(path.join(root,'tests/fixtures/basic-api.json'))
 await page.getByRole('button',{name:'测试连接 · 完善自动装配'}).click()
-await page.getByText('ComfyUI 已连接 · P2P 直连，节点字段已更新',{exact:true}).waitFor({timeout:45000})
+await page.getByText('ComfyUI 已连接 · HTTPS 中继，节点字段已更新',{exact:true}).waitFor({timeout:15000})
+assert.deepEqual(relayPaths,['system_stats','object_info'],'initial HTTPS checks must finish before P2P answer')
+releaseOffer()
+await page.waitForFunction(()=>window.__latulaDirectReady,{},{timeout:25000})
 await page.getByLabel('工作流名称',{exact:true}).fill('P2P 浏览器验证')
 await page.getByRole('button',{name:'保存并装配',exact:true}).click()
 await page.locator('.assembly-sign.equipped').waitFor()
@@ -194,8 +209,10 @@ await page.getByRole('button',{name:'提交工作流',exact:true}).click()
 await page.getByRole('heading',{name:'已完成',exact:true}).waitFor({timeout:45000})
 await page.getByRole('button',{name:'查看任务',exact:true}).click()
 await page.locator('.output-card img').evaluate(img=>img.decode())
-assert.equal(signalPaths.length,2,'a live session must not fetch ComfyUI APIs from relay')
+await page.getByText('预览来源 · P2P 直连',{exact:true}).waitFor()
+assert.equal(signalPaths.length,2,'use one negotiation')
+assert.deepEqual(relayPaths,['system_stats','object_info'],'reuse cached schema and use established P2P for task and result')
 await page.screenshot({path:path.join(root,'test-results/p2p-result.png'),fullPage:true})
 assert.deepEqual(errors,[])
-console.log('PASS: Browser WebRTC pairing, schema, binary upload, submit, result byte transport via data channel; HTTP signaling only.')
+console.log('PASS: Browser WebRTC pairing, schema, HTTPS checks complete while P2P is pending; cached schema, binary upload, submit, and result transport use the established channel.')
 await browser.close()

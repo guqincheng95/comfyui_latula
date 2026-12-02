@@ -5,16 +5,18 @@ import { Share } from '@capacitor/share'
 import { getPeer, PREVIEW_LIMIT, P2P_DOWNLOAD } from './p2p.js'
 import { outputHeaders, outputAddress } from './remote.js'
 import { saveThumb } from './storage'
-export async function readOutputBlob(output){
+export async function readOutputBlob(output, onRoute = () => {}){
  const headers=await outputHeaders(output)
  if(output.remoteAddress){const peer=await getPeer(outputAddress(output));if(peer){
   const r=await peer.call('/view'+new URL(output.url).search,{limit:PREVIEW_LIMIT})
   if(r.status!==200)throw new Error(r.status===413?'文件较大，请使用原文件下载': '远程预览失败，HTTP '+r.status)
+  onRoute('P2P 直连')
   return r.blob
  }}
  if(output.remoteAddress&&Capacitor.isNativePlatform()){
   const r=await CapacitorHttp.request({url:output.url,method:'GET',headers,disableRedirects:true,connectTimeout:15000,readTimeout:160000,responseType:'arraybuffer'})
   if(r.status!==200)throw new Error('远程文件暂不可用，HTTP '+r.status)
+  onRoute('HTTPS 中继')
   const raw=atob(r.data),chunks=[]
   for(let i=0;i<raw.length;i+=65536)chunks.push(Uint8Array.from(raw.slice(i,i+65536),c=>c.charCodeAt(0)))
   const type=Object.entries(r.headers||{}).find(([k])=>k.toLowerCase()==='content-type')?.[1]||'application/octet-stream'
@@ -22,6 +24,7 @@ export async function readOutputBlob(output){
  }
  const response=await fetch(output.url,{headers,redirect:output.remoteAddress?'error':undefined})
  if(!response.ok)throw new Error('原文件暂不可用，HTTP '+response.status)
+ if(output.remoteAddress)onRoute('HTTPS 中继')
  return response.blob()
 }
 export async function downloadOutput(output, onProgress = () => {}) {
@@ -31,7 +34,7 @@ export async function downloadOutput(output, onProgress = () => {}) {
     await Filesystem.mkdir({ path: 'latula', directory: Directory.Cache, recursive: true }).catch(() => {})
     const path='latula/' + Date.now() + '-' + filename
     const target = await Filesystem.getUri({ directory: Directory.Cache, path })
-    const peer=output.remoteAddress?await getPeer(outputAddress(output)):null
+    const peer=output.remoteAddress?await getPeer(outputAddress(output),{waitForDirect:true}):null
     if(peer){
       try{
        let first=true
@@ -60,6 +63,18 @@ export async function downloadOutput(output, onProgress = () => {}) {
   setTimeout(() => URL.revokeObjectURL(url), 60000)
 }
 export function thumbKey(task, output) { return task.id + ':' + output.id }
+export async function saveMediaThumb(task, output, media) {
+  const width = media.naturalWidth || media.videoWidth
+  const height = media.naturalHeight || media.videoHeight
+  if (!width || !height) return
+  const scale = Math.min(1, 400 / Math.max(width, height))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.max(1, Math.round(width * scale))
+  canvas.height = Math.max(1, Math.round(height * scale))
+  canvas.getContext('2d').drawImage(media, 0, 0, canvas.width, canvas.height)
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.78))
+  if (blob) await saveThumb(thumbKey(task, output), blob)
+}
 export async function captureThumb(task, output) {
   if (output.kind === 'audio') return null
   let privateUrl=''
