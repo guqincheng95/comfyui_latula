@@ -11,6 +11,7 @@ const labels={seed:'随机种子',steps:'采样步数',guidance:'提示词引导
 function semantic(name){return Object.keys(aliases).find(role=>aliases[role].some(alias=>key(alias)===key(name)))}
 const helper=/llm|language|textgenerat|promptoptim|翻译|提示词优化/i
 const sampling=/sampl|schedul|noise|guider|seed|采样|调度|种子/i
+const textAggregation = /(?:text|string)[_ -]*(?:concat|join|merge|combine)|(?:concat|join|merge|combine)[_ -]*(?:text|string)/i
 const geometry=/latent|resolution|dimensions|size.?control|分辨率|尺寸|比例/i
 function consumers(graph,id){
  const names=new Set(),seen=new Set()
@@ -42,18 +43,21 @@ export function buildUIModules(graph={},fields=[],catalog={}){
    ?geometry.test(context+' '+title)||usage.some(n=>/latent|width|height|aspect_ratio/.test(n))||(!context&&role==='ratio')
    :sampling.test(context)||outputs.some(t=>['SAMPLER','SIGMAS','NOISE','GUIDER'].includes(t))||usage.some(n=>semantic(n)===role)||['sampler','scheduler'].includes(role))
   const isPrompt=['textarea','text'].includes(field.kind)&&(/^(text|prompt|positive|text_g|text_l|clip_l|t5xxl|string|value)$/i.test(field.name)||/提示词/.test(field.label))
-  const hiddenPrompt=/negative|反向|负面|system.?prompt|固定提示词|系统提示词|template/i.test(field.name+' '+title+' '+field.label)||String(field.default||'').length>2048||usage.length>0&&usage.every(name=>/negative|system.?prompt/i.test(name))
+  const hiddenPrompt=/negative|反向|负面|system.?prompt|固定(?:提示)?词|不要动|勿改|系统提示词|template/i.test(field.name+' '+title+' '+field.label)||String(field.default||'').length>2048||usage.length>0&&usage.every(name=>/negative|system.?prompt/i.test(name))
   let section
   if(!field.customAdvanced){
    if(['image','video','audio'].includes(field.kind)&&!(field.virtualMask&&!field.maskReference))section='inputs'
    else if(isSampling&&!field.path)section='sampling'
-   else if(isPrompt&&!role&&!hiddenPrompt&&!field.path)section='prompts'
+   else if(isPrompt&&!role&&!hiddenPrompt&&!field.path&&!textAggregation.test(context)&&!isLink(node.inputs?.[field.name],graph))section='prompts'
   }
   if(section){
    const display={...field}
    if(section==='inputs'&&!field.virtualMask&&!field.customLabel&&!field.optional)display.label=({image:'参考图片',video:'参考视频',audio:'音频素材'})[field.kind]
    if(section==='sampling'&&!field.customLabel)display.label=labels[role]
-   if(section==='prompts'){display.kind='textarea';if(!field.customLabel)display.label='正向提示词'}
+   if(section==='prompts'){
+    display.kind='textarea'
+    if(!field.customLabel)display.label=node._meta?.title&&title!==context&&!/TextEncode/i.test(context)?title:'正向提示词'
+   }
    if(section==='sampling'&&['sampler','scheduler'].includes(role)&&display.kind!=='select'){
     display.kind='select';display.options=[String(field.default??'')];display.optionSource='当前仅有工作流中的值；同步控件选项后读取服务端列表。'
    }
@@ -65,4 +69,9 @@ export function buildUIModules(graph={},fields=[],catalog={}){
   }
  }
  return {...sections,advanced:[...groups.values()]}
+}
+
+export function orderedPromptFields(fields, order = []) {
+ const rank = new Map(order.map((id, index) => [id, index]))
+ return [...fields].sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity))
 }

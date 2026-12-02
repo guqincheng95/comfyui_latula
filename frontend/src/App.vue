@@ -7,7 +7,7 @@ import GameIcon from './components/GameIcon.vue'
 import ModuleFields from './components/ModuleFields.vue'
 import WorkbenchModule from './components/WorkbenchModule.vue'
 import AdvancedModules from './components/AdvancedModules.vue'
-import { buildUIModules } from './lib/ui-modules'
+import { buildUIModules, orderedPromptFields } from './lib/ui-modules'
 import MaskEditor from './components/MaskEditor.vue'
 import TaskThumb from './components/TaskThumb.vue'
 import RemotePreview from './components/RemotePreview.vue'
@@ -15,7 +15,7 @@ import { P2P_UPLOAD, remoteRoute, dropPeer } from './lib/p2p'
 import { remoteAddress, saveRemotePairing, removeRemotePairing } from './lib/remote'
 import { assembleWorkflow, copy, defaults, DISPLAY_VERSION, normalizeAddress, parseWorkflow, STATUS, TERMINAL, uid, validateValues } from './lib/workflow'
 import { loadConfig, saveConfig, saveWorkbenchState, loadTasks, saveTask, removeTask, clearThumbs } from './lib/storage'
-import { checkConnection, submitTask, queryTask, cancelTask, readNodeDefinitions } from './lib/api'
+import { checkConnection, submitTask, queryTask, cancelTask, readNodeDefinitions, freeComfyResources } from './lib/api'
 import { downloadOutput, clearNativeCache, readOutputBlob } from './lib/media'
 import { RUNNINGHUB_ORIGIN, runningHubId, outputBranches, assembleRunningHub, scopeGraph } from './lib/runninghub'
 import { getRunningHubKey, setRunningHubKey, clearRunningHubKey } from './lib/credentials'
@@ -28,7 +28,8 @@ const tasks = ref([]), draft = ref(null), importing = ref(false), testing = ref(
 const values = reactive({}), files = reactive({})
 const selectedTaskId = ref(''), filter = ref('all'), favoriteOnly = ref(false), workflowFilter = ref('')
 const downloadKey = ref(''), downloadProgress = ref(null), outputErrors = reactive({})
-const exitOpen = ref(false), confirmRemove = ref(null)
+const exitOpen = ref(false), confirmRemove = ref(null), confirmRelease = ref(false), releasing = ref(false)
+const promptOrdering = ref(false), advancedOpen = ref(false)
 const reload = () => window.location.reload()
 const characterMode = ref('image')
 const apiKeyInput = ref(''), keySaved = ref(false)
@@ -55,21 +56,53 @@ const projection = computed(() => {
   } catch (error) { return { visible: new Set(), error: error.message } }
 })
 const visibleFields = computed(() => (active.value?.fields || []).filter(f => f.enabled !== false && (!active.value?.runtime || (projection.value.visible.has(f.nodeId) && active.value.runtime.nodeModes?.[f.nodeId] !== 'bypass'))))
-const runtimeControlsOpen = ref(false)
-const runtimeNodes = computed(() => {
-  const workflow = active.value
-  if (!runtimeControlsOpen.value || !workflow?.runtime || !workflow.runtime.outputs.length) return []
-  let visible
-  try { visible = projectGraph(workflow.graph, switchFields.value, values, { outputs: workflow.runtime.outputs }, catalog.value, workflow.canvas, outputSlots.value) } catch { return [] }
-  return [...visible].filter(id => !modules.value.some(m => m.id === id)).map(id => {
-    let canBypass = true
-    try { bypassLinks(workflow.graph, id, catalog.value, workflow.canvas, outputSlots.value) } catch { canBypass = false }
-    return { id, label: workflow.graph[id]._meta?.title || workflow.graph[id].class_type, canBypass }
-  })
-})
 const activeCount = computed(() => tasks.value.filter(task => task.remoteId && !TERMINAL.has(task.status)).length)
 const latestTask = computed(() => tasks.value.find(task => task.workflow.id === active.value?.id && (!active.value?.runtime || JSON.stringify([...(task.workflow.runtime?.outputs || [])].sort()) === JSON.stringify([...active.value.runtime.outputs].sort()))))
-const uiModules = computed(() => buildUIModules(active.value?.graph, visibleFields.value.map(field => active.value?.provider === 'runway' && field.id === 'character' ? { ...field, kind: characterMode.value } : field), catalog.value))
+const uiModules = computed(() => {
+  const fields = visibleFields.value.map(field => active.value?.provider === 'runway' && field.id === 'character' ? { ...field, kind: characterMode.value } : field)
+  const sections = buildUIModules(active.value?.graph, fields, catalog.value)
+  return { ...sections, prompts: orderedPromptFields(sections.prompts, active.value?.promptOrder) }
+})
+const advancedGroups = computed(() => {
+  const workflow = active.value, groups = new Map(uiModules.value.advanced.map(group => [group.id, group]))
+  if (!advancedOpen.value || !workflow?.runtime || !workflow.graph) return [...groups.values()]
+  const graph = workflow.graph
+  const outputs = new Set(modules.value.map(module => module.id))
+  const controlled = new Set(Object.keys(workflow.runtime.nodeModes || {}).filter(id => workflow.runtime.nodeModes[id] !== 'enabled'))
+  try {
+    const selected = projectGraph(graph, switchFields.value, values, { outputs: workflow.runtime.outputs }, catalog.value, workflow.canvas, outputSlots.value)
+    for (const id of selected) controlled.add(id)
+  } catch {}
+  for (const id of controlled) {
+    const node = graph[id]
+    if (!node || outputs.has(id)) continue
+    const group = groups.get(id) || { id, title: node._meta?.title || node.class_type, fields: [] }
+    let canBypass = true
+    try { bypassLinks(graph, id, catalog.value, workflow.canvas, outputSlots.value) } catch { canBypass = false }
+    const mode = workflow.runtime.nodeModes[id] || 'enabled'
+    groups.set(id, { ...group, control: { mode, canBypass } })
+  }
+  return [...groups.values()]
+})
+function setNodeMode(id, mode) {
+  if (busy.value || releasing.value || !active.value?.runtime) return
+  active.value.runtime.nodeModes[id] = mode
+  deferredSave()
+}
+function movePrompt(id, offset) {
+  const workflow = active.value
+  const visible = uiModules.value.prompts.map(field => field.id)
+  const index = visible.indexOf(id), neighbor = visible[index + offset]
+  if (busy.value || !workflow || index < 0 || !neighbor) return
+  const all = buildUIModules(workflow.graph, workflow.fields.filter(field => field.enabled !== false), catalog.value).prompts
+  const order = orderedPromptFields(all, workflow.promptOrder).map(field => field.id)
+  const first = order.indexOf(id), second = order.indexOf(neighbor)
+  if (first < 0 || second < 0) return
+  order[first] = neighbor
+  order[second] = id
+  workflow.promptOrder = order
+  deferredSave()
+}
 const operations = [{id:'inputs',title:'图片输入',icon:'image',hint:'原图、多图参考与遮罩',empty:'当前功能无需上传图片。'}, {id:'prompts',title:'提示词输入',icon:'scroll',hint:'描述你想要的画面',empty:'当前功能沿用工作流内置提示。'}, {id:'sampling',title:'采样设置',icon:'gear',hint:'控制随机性、步数与画面生成',empty:'当前功能沿用工作流内置采样。'}]
 const selectedTask = computed(() => tasks.value.find(task => task.id === selectedTaskId.value))
 const pageTitle = computed(() => ({ assemble: '装配工作流', workbench: active.value?.name || '工作流工坊', history: selectedTask.value ? '作品详情' : '历史图鉴', settings: '旅途设置', about: '关于拉图', updates: '更新手札' })[page.value])
@@ -107,8 +140,8 @@ function flushWorkbench() {
   if (saveTimer === undefined) return
   clearTimeout(saveTimer)
   saveTimer = undefined
-  const modules = Object.fromEntries(config.workflows.filter(workflow => workflow.runtime)
-    .map(workflow => [workflow.id, { runtime: workflow.runtime, branchNames: workflow.branchNames }]))
+  const modules = Object.fromEntries(config.workflows.filter(workflow => workflow.runtime || workflow.promptOrder)
+    .map(workflow => [workflow.id, { runtime: workflow.runtime, branchNames: workflow.branchNames, promptOrder: workflow.promptOrder }]))
   return reportSave(saveWorkbenchState({ revision: config.workbenchRevision || '', drafts: config.drafts, modules }))
 }
 function deferredSave() {
@@ -125,7 +158,7 @@ function setValue(field, value) {
 function go(target) {
   tap()
   if (target === 'workbench' && !active.value) { notify('先装配一个工作流，再开始创作'); target = 'assemble' }
-  runtimeControlsOpen.value = false
+  advancedOpen.value = false; promptOrdering.value = false
   page.value = target; selectedTaskId.value = ''; draft.value = null
   location.hash = target
   nextTick(() => window.scrollTo({ top: 0, left: 0, behavior: 'instant' }))
@@ -133,6 +166,7 @@ function go(target) {
 function back() {
   if (maskEditing.value) { maskEditing.value = null; return }
   if (exitOpen.value) { exitOpen.value = false; return }
+  if (confirmRelease.value) { confirmRelease.value = false; return }
   if (confirmRemove.value) { confirmRemove.value = null; return }
   if (selectedTaskId.value) { selectedTaskId.value = ''; return }
   if (draft.value) { draft.value = null; return }
@@ -332,7 +366,7 @@ async function patch(task, change) {
   try { await saveTask(copy(task)) } catch { storageError.value = '任务记录未能保存，请检查设备存储空间并保留服务端任务编号。' }
 }
 async function generate() {
-  if (busy.value || !active.value) return
+  if (busy.value || releasing.value || !active.value) return
   busy.value = true
   let task, phase = ''
   try {
@@ -376,6 +410,18 @@ async function generate() {
     if (task) await patch(task, { status: phase === 'SUBMITTING' ? 'REVIEW' : 'FAILED', detail: error.message + (phase === 'SUBMITTING' ? '。请先核对服务端队列，不会自动重试提交。' : ''), progress: null })
     notify(error.message)
   } finally { busy.value = false }
+}
+async function releaseResources() {
+  if (releasing.value || busy.value || active.value?.provider !== 'comfy') return
+  confirmRelease.value = false
+  releasing.value = true
+  try {
+    const workflow = copy(active.value)
+    normalizeWorkflow(workflow)
+    await freeComfyResources(workflow)
+    notify('ComfyUI 已接收卸载模型和释放缓存请求')
+  } catch (error) { notify(error.message) }
+  finally { releasing.value = false }
 }
 async function refreshTask(task) {
   if (!task.remoteId) { notify(task.detail || '尚无服务端任务编号，请核对服务端后手动处理'); return }
@@ -532,7 +578,7 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); flushWorkbench(); clearTimeout(
               <section class="intro"><GameIcon name="book" :size="35" /><div><h2>{{ active.name }}</h2><p>{{ providerName(active) }} · {{ active.remote ? remoteRoute(active.address) : "一份工作流，自由切换执行模块" }}</p></div><button class="icon-button" aria-label="编辑当前工作流" @click="edit(active); page = 'assemble'"><GameIcon name="gear" /></button></section>
               <section v-if="active.runtime" class="parchment runtime-panel"><div class="section-heading"><div><h3>运行模块</h3><small>点击道具切换功能；勾选可组合输出。切换保留参数和已选素材。</small></div><GameIcon name="gear" /></div>
                 <div class="module-rack"><article v-for="module in modules" :key="module.id" :data-output-id="module.id" class="module-item" :class="{selected:active.runtime.outputs.includes(module.id)}"><button :disabled="busy" :aria-label="'切换模块 ' + (active.branchNames[module.id] || module.label)" :aria-pressed="active.runtime.outputs.includes(module.id)" @click="activateModule(module.id)"><span class="module-prop"><GameIcon name="book" :size="32" /></span><strong>{{ active.branchNames[module.id] || module.label }}</strong><small>{{ active.runtime.outputs.includes(module.id) ? '已启用' : '已停用' }}</small></button><label class="check-label"><input type="checkbox" :aria-label="'启用输出 ' + module.id" :checked="active.runtime.outputs.includes(module.id)" :disabled="busy" @change="toggleModule(module.id,$event.target.checked)" />参与运行</label></article></div>
-                <details @toggle="runtimeControlsOpen = $event.currentTarget.open"><summary>模块命名与旁路控制</summary><template v-if="runtimeControlsOpen"><div v-for="module in modules" :key="'name-'+module.id" class="field-group"><label :for="'module-name-'+module.id">{{ module.label }}</label><input :id="'module-name-'+module.id" v-model="active.branchNames[module.id]" :disabled="busy" placeholder="模块显示名称" @change="deferredSave" /></div><div v-for="node in runtimeNodes" :key="node.id" class="node-state"><span>{{ node.label }}<small>节点 {{ node.id }}</small></span><select :aria-label="'节点 ' + node.id + '运行状态'" :value="active.runtime.nodeModes[node.id] || 'enabled'" :disabled="busy" @change="active.runtime.nodeModes[node.id] = $event.target.value; deferredSave()"><option value="enabled">启用</option><option value="bypass" :disabled="!node.canBypass">{{ node.canBypass ? '旁路（透传连线）' : '旁路需完整端口定义' }}</option><option value="muted">停用</option></select></div><small>旁路会重接上游同类型端口；无法唯一匹配时不会猜测。停用被当前路径依赖的节点会阻止提交。</small></template></details>
+                <details><summary>模块命名</summary><div v-for="module in modules" :key="'name-'+module.id" class="field-group"><label :for="'module-name-'+module.id">{{ module.label }}</label><input :id="'module-name-'+module.id" v-model="active.branchNames[module.id]" :disabled="busy" placeholder="模块显示名称" @change="deferredSave" /></div></details>
                 <p v-if="projection.error" class="notice" role="alert">{{ projection.error }}</p>
                 <button class="text-button" :disabled="syncing || busy" @click="syncDefinitions()">{{ syncing ? '正在同步…' : '同步控件选项' }}</button>
               </section>
@@ -540,11 +586,22 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); flushWorkbench(); clearTimeout(
               <p class="workbench-note muted">只显示当前功能的关键操作，其余参数在高级设置中按节点查看。</p>
               <div v-if="active.provider === 'runway' && active.characterVideo" class="field-group"><label for="character-mode">角色素材类型</label><select id="character-mode" v-model="characterMode" :disabled="busy" @change="files.character = null"><option value="image">图片</option><option value="video">视频（只迁移表情）</option></select></div>
               <WorkbenchModule v-for="operation in operations" :key="operation.id" :title="operation.title" :icon="operation.icon" :hint="operation.hint" :role-name="operation.id">
-                <ModuleFields :fields="uiModules[operation.id]" :values="values" :files="files" :disabled="busy" @file="chooseFile" @value="setValue" @mask="openMask" @clear-mask="clearMask" @notice="notify" />
+                <template v-if="operation.id === 'prompts' && uiModules.prompts.length > 1" #action>
+                  <button class="wood-button small" :aria-pressed="promptOrdering" :disabled="busy" @click="promptOrdering = !promptOrdering">{{ promptOrdering ? '完成排序' : '调整顺序' }}</button>
+                </template>
+                <ModuleFields :fields="uiModules[operation.id]" :values="values" :files="files" :disabled="busy" @file="chooseFile" @value="setValue" @mask="openMask" @clear-mask="clearMask" @notice="notify">
+                  <template v-if="operation.id === 'prompts' && promptOrdering" #actions="{field}">
+                    <div class="prompt-sort-controls">
+                      <button class="icon-button" type="button" :aria-label="'上移 ' + field.label" :disabled="busy || uiModules.prompts[0]?.id === field.id" @click="movePrompt(field.id, -1)">↑</button>
+                      <button class="icon-button" type="button" :aria-label="'下移 ' + field.label" :disabled="busy || uiModules.prompts.at(-1)?.id === field.id" @click="movePrompt(field.id, 1)">↓</button>
+                    </div>
+                  </template>
+                </ModuleFields>
                 <p v-if="!uiModules[operation.id].length" class="module-empty muted">{{ operation.empty }}</p>
               </WorkbenchModule>
-              <AdvancedModules v-if="uiModules.advanced.length" :key="active.id" :groups="uiModules.advanced" :values="values" :files="files" :disabled="busy" @file="chooseFile" @value="setValue" @mask="openMask" @clear-mask="clearMask" @notice="notify" />
-              <button class="gold-button wide submit-button" :disabled="busy || !!projection.error" @click="generate"><GameIcon name="play" />{{ busy ? '正在上传与提交…' : '提交工作流' }}</button>
+              <AdvancedModules v-if="uiModules.advanced.length || active.runtime" :key="active.id" :groups="advancedGroups" :values="values" :files="files" :disabled="busy || releasing" @file="chooseFile" @value="setValue" @mask="openMask" @clear-mask="clearMask" @notice="notify" @open="advancedOpen = $event" @mode="setNodeMode" />
+              <button v-if="active.provider === 'comfy'" class="wood-button small resource-action" :disabled="busy || releasing" @click="confirmRelease = true">{{ releasing ? '正在请求释放…' : '卸载模型与释放缓存' }}</button>
+              <button class="gold-button wide submit-button" :disabled="busy || releasing || !!projection.error" @click="generate"><GameIcon name="play" />{{ busy ? '正在上传与提交…' : '提交工作流' }}</button>
               <WorkbenchModule title="图片输出" icon="book" hint="图片与视频结果，点击查看或保存" role-name="outputs">
                 <template v-if="latestTask" #action><button class="text-button" @click="openTask(latestTask)">查看任务</button></template>
                 <div v-if="latestTask" class="task-progress" aria-live="polite"><h3>{{ STATUS[latestTask.status] || latestTask.status }}</h3><p>{{ latestTask.detail }}</p><progress v-if="latestTask.progress !== null && latestTask.progress !== undefined" :value="latestTask.progress" max="100"></progress><small>{{ latestTask.remoteId || '等待服务端任务编号' }}</small>
@@ -590,12 +647,18 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); flushWorkbench(); clearTimeout(
         </main>
       </div>
       <MaskEditor v-if="maskEditing" :file="maskBaseFile" :mask="files[maskEditing.id + (maskEditing.virtualMask ? '' : '::$mask')]" @save="saveMask" @close="maskEditing = null" /><Transition name="toast"><div v-if="toast" class="toast" role="status">{{ toast }}</div></Transition>
-      <div v-if="exitOpen || confirmRemove" class="modal-scrim" @click.self="exitOpen = false; confirmRemove = null">
+      <div v-if="exitOpen || confirmRemove || confirmRelease" class="modal-scrim" @click.self="exitOpen = false; confirmRemove = null; confirmRelease = false">
         <section class="parchment modal" role="dialog" aria-modal="true" :aria-label="exitOpen ? '离开拉图' : '移除确认'">
           <template v-if="exitOpen"><h2>暂别月夜港湾？</h2><p>已被服务接收的任务会继续执行，回来后会同步状态。</p><p v-if="busy" class="notice">素材上传或任务提交尚未完成，现在离开可能中断。请先等待任务编号返回。</p><div class="button-row"><button class="wood-button" @click="exitOpen = false">留在这里</button><button class="gold-button" :disabled="busy" @click="exit">暂时离开</button></div></template>
+          <template v-else-if="confirmRelease"><h2>卸载模型与释放缓存？</h2><p>对当前连接的 ComfyUI 生效。队列空闲时才会发送，下次生成会重新加载模型。</p><div class="button-row"><button class="wood-button" @click="confirmRelease = false">取消</button><button class="gold-button" @click="releaseResources">确认释放</button></div></template>
           <template v-else><h2>{{ confirmRemove.type === 'workflow' ? '移除本地装配配置？' : '移除此条本地记录？' }}</h2><p>远端工作流和结果文件不会删除。</p><div class="button-row"><button class="wood-button" @click="confirmRemove = null">保留</button><button class="gold-button" @click="confirmRemove.type === 'workflow' ? deleteWorkflow(confirmRemove.item) : removeRecord(confirmRemove.item)">确认移除</button></div></template>
         </section>
       </div>
     </template>
   </div>
 </template>
+
+<style scoped>
+.prompt-sort-controls { display:flex; flex-shrink:0; gap:6px; }
+.resource-action { margin:0 0 14px; }
+</style>

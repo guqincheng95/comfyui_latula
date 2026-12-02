@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 import aiohttp
-from .protocol import MAX_BODY, MAX_WIRE, ID, operation
+from .protocol import MAX_BODY, MAX_WIRE, ID, operation, valid_free_request
 
 LOG = logging.getLogger('latula.connector')
 
@@ -41,6 +41,22 @@ async def execute(session, origin, call, *, body=None):
             queue = json.loads(await limited(response))
             if not any(item[1]==data['delete'][0] for item in queue.get('queue_pending',[])):
                 return 409,'application/json',b'{"detail":"task is no longer queued"}'
+    if path == '/free':
+        if not valid_free_request(body):
+            return 400, 'application/json', b'{"detail":"invalid resource release request"}'
+        async with session.get(origin + '/queue', allow_redirects=False) as response:
+            if response.status != 200:
+                return 503, 'application/json', '{"detail":"无法确认 ComfyUI 队列状态"}'.encode()
+            queue = json.loads(await limited(response))
+        if not isinstance(queue, dict) or not all(isinstance(queue.get(key), list) for key in ('queue_running', 'queue_pending')):
+            return 503, 'application/json', '{"detail":"无法确认 ComfyUI 队列状态"}'.encode()
+        if queue['queue_running'] or queue['queue_pending']:
+            return 409, 'application/json', '{"detail":"ComfyUI 有正在执行或排队的任务，请等队列空闲后再释放"}'.encode()
+        async with session.post(origin + '/free', json={'unload_models': True, 'free_memory': True}, allow_redirects=False) as response:
+            if 200 <= response.status < 300:
+                return 200, 'application/json', b'{"accepted":true}'
+            status = response.status if 400 <= response.status < 600 else 502
+            return status, 'application/json', json.dumps({'detail': 'ComfyUI 拒绝释放请求，HTTP ' + str(response.status)}, ensure_ascii=False).encode()
     if path == '/view':
         query=await authorized_view(session,origin,query)
         if query is None:return 404,'application/json',b'{"detail":"result not found in task history"}'

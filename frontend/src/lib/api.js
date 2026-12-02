@@ -62,6 +62,27 @@ export async function checkConnection(workflow, { reuseDefinitions = false } = {
   if (health.status !== 'ok') throw new Error('后端健康检查未通过')
   return { health, note: 'Runway 后端已连接' }
 }
+export async function freeComfyResources(workflow) {
+  if (workflow.provider !== 'comfy') throw new Error('仅 ComfyUI 工作流支持释放模型与缓存')
+  const options = postJSON({ unload_models: true, free_memory: true })
+  if (workflow.remote) {
+    try { await comfyRequest(workflow, '/free', options); return }
+    catch (error) {
+      if (/403|operation not permitted|operation not allowed/.test(error.message)) {
+        throw new Error('当前远程组件不支持释放缓存，请更新连接助手和中继服务')
+      }
+      throw error
+    }
+  }
+  const queue = await comfyRequest(workflow, '/queue')
+  if (!Array.isArray(queue.queue_running) || !Array.isArray(queue.queue_pending)) throw new Error('无法确认 ComfyUI 队列状态')
+  if (queue.queue_running.length || queue.queue_pending.length) throw new Error('ComfyUI 有正在执行或排队的任务，请等队列空闲后再释放')
+  const response = await fetch(workflow.address + '/free', {
+    ...options, redirect: 'error', signal: AbortSignal.timeout(10000),
+  })
+  if (!response.ok) throw new Error('ComfyUI 拒绝释放请求，HTTP ' + response.status)
+}
+
 export async function readNodeDefinitions(workflow) {
   if (workflow.provider === 'comfy') return (await checkConnection(workflow)).objectInfo
   if (workflow.provider !== 'runninghub') return {}

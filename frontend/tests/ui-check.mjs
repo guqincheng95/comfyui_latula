@@ -107,7 +107,13 @@ const readSavedConfigPart=key=>page.evaluate(key=>new Promise((resolve,reject)=>
 const baseConfigBeforeEdits=await readSavedConfigPart('main')
 await page.locator('[data-output-id="10"] > button').click()
 const promptField=page.getByLabel('正向提示词')
+await promptField.fill('短句')
+await page.waitForFunction(()=>document.querySelector('[data-operation="prompts"] textarea')?.style.height)
+const shortHeight=await promptField.evaluate(el=>el.clientHeight)
+await promptField.fill(Array(13).fill('这是一段用于验证自动调整高度的提示词').join('\n'))
+await page.waitForFunction(height=>document.querySelector('[data-operation="prompts"] textarea').clientHeight>height,shortHeight)
 await promptField.fill('通用引擎：保留我的模块草稿')
+await page.waitForFunction(height=>document.querySelector('[data-operation="prompts"] textarea').clientHeight===height,shortHeight)
 await promptField.press('End')
 await promptField.press('x')
 await promptField.press('Backspace')
@@ -133,15 +139,17 @@ await page.waitForFunction(()=>new Promise(resolve=>{
  }
 }))
 assert.deepEqual(await readSavedConfigPart('main'),baseConfigBeforeEdits,'prompt and module changes save only lightweight workbench state')
-await page.getByText('模块命名与旁路控制',{exact:true}).click()
+await page.getByText('模块命名',{exact:true}).click()
 await page.locator('#module-name-10').fill('编辑与重绘')
-await page.getByLabel('节点 93运行状态',{exact:true}).selectOption('bypass')
 await page.getByLabel('采样器').selectOption('dpmpp_2m')
 assert.equal(await page.locator('.operation-module').count(),4)
 assert.equal(await page.locator('[data-field-id="9::ckpt_name"]').count(),0,'advanced controls are not mounted before expansion')
+assert.equal(await page.locator('.runtime-panel select[aria-label$="运行状态"]').count(),0)
 await page.locator('.advanced-modules > summary').click()
+await page.locator('.advanced-node[data-node-id="93"]').getByLabel('节点 93运行状态',{exact:true}).selectOption('bypass')
+assert.equal(await page.locator('.advanced-node[data-node-id="93"]').getByLabel('节点 93运行状态',{exact:true}).inputValue(),'bypass')
 assert.equal(await page.locator('[data-field-id="9::ckpt_name"]').count(),0,'node controls are lazy too')
-await page.locator('.advanced-node[data-node-id="9"] > summary').click()
+await page.locator('.advanced-node[data-node-id="9"] .advanced-node-toggle').click()
 await page.getByLabel('模型').selectOption('fixture-alternative.safetensors')
 assert.equal(await page.getByLabel('模型').evaluate(el=>el.tagName),'SELECT')
 await page.getByRole('button',{name:'画遮罩',exact:true}).click()
@@ -244,4 +252,42 @@ assert.deepEqual(relayPaths,['system_stats','object_info'],'reuse cached schema 
 await page.screenshot({path:path.join(root,'test-results/p2p-result.png'),fullPage:true})
 assert.deepEqual(errors,[])
 console.log('PASS: Browser WebRTC pairing, schema, HTTPS checks complete while P2P is pending; cached schema, binary upload, submit, and result transport use the established channel.')
+await page.getByRole('button',{name:'返回主页',exact:true}).click()
+await page.getByRole('button',{name:'装配工作流',exact:true}).click()
+await page.getByRole('button',{name:'导入 ComfyUI 工作流',exact:true}).click()
+const sample={
+ '49':{class_type:'ResolutionSelector',inputs:{aspect_ratio:'9:16 (Portrait Widescreen)',megapixels:1.5,multiple:8}},
+ '51':{class_type:'CLIPTextEncode',inputs:{text:['87',0]}},
+ '86':{class_type:'Text Multiline',inputs:{text:'固定测试词',dynamic_prompts:false},_meta:{title:'固定词不要动'}},
+ '87':{class_type:'Text Concatenate',inputs:{delimiter:'；',text_a:['86',0],text_b:['153',0],text_c:'',text_d:['118',0]}},
+ '118':{class_type:'Text Multiline',inputs:{text:'景别补充测试',dynamic_prompts:false},_meta:{title:'景别补充词'}},
+ '153':{class_type:'PrimitiveStringMultiline',inputs:{value:'主提示词测试'},_meta:{title:'主提示词'}},
+ '109':{class_type:'SaveImage',inputs:{images:['51',0],width:['49',0],filename_prefix:'fixture'}},
+}
+await page.getByLabel('ComfyUI 服务地址').fill('http://127.0.0.1:5173')
+await page.getByLabel('导入 API 工作流文件').setInputFiles({name:'krea2-style.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(sample))})
+await page.getByRole('button',{name:'保存并装配',exact:true}).click()
+await page.getByRole('button',{name:'进入工作流',exact:true}).click()
+let promptIds=()=>page.locator('[data-operation="prompts"] .field-group').evaluateAll(nodes=>nodes.map(n=>n.dataset.fieldId))
+assert.deepEqual(await promptIds(),['118::text','153::value'])
+await page.getByRole('button',{name:'调整顺序',exact:true}).click()
+await page.getByRole('button',{name:'上移 主提示词',exact:true}).click()
+assert.deepEqual(await promptIds(),['153::value','118::text'])
+await page.waitForFunction(()=>new Promise(resolve=>{
+ const request=indexedDB.open('latula-v1')
+ request.onsuccess=()=>{
+  const db=request.result,read=db.transaction('config').objectStore('config').get('workbench')
+  read.onsuccess=()=>{db.close();resolve(Object.values(read.result?.modules||{}).some(m=>m.promptOrder?.[0]==='153::value'))}
+ }
+}))
+await page.getByLabel('画幅比例',{exact:true}).selectOption('16:9 (Widescreen)')
+await page.getByRole('button',{name:'卸载模型与释放缓存',exact:true}).click()
+await page.getByRole('button',{name:'确认释放',exact:true}).click()
+await page.getByText('ComfyUI 已接收卸载模型和释放缓存请求',{exact:true}).waitFor()
+assert.deepEqual(await (await fetch('http://127.0.0.1:5173/test-resource-releases')).json(),[{unload_models:true,free_memory:true}])
+await page.reload()
+await page.getByRole('button',{name:'进入工作流',exact:true}).click()
+assert.deepEqual(await promptIds(),['153::value','118::text'])
+assert.deepEqual(errors,[])
+console.log('PASS: prompt sources exclude concatenate and fixed text, prompt order persists, textarea expands and shrinks, built-in resolution dropdown and idle resource release.')
 await browser.close()

@@ -179,7 +179,8 @@ try:
     wait_text('正向提示词')
     assert js("document.querySelector('textarea').value")=='RunningHub Android 通用装配验证'
     assert js("document.querySelectorAll('.reference-rack .media-drop.filled').length")==2
-    js("document.querySelector('.runtime-panel details').open=true")
+    js("document.querySelector('.advanced-modules').open=true")
+    wait_text('节点 93 ·')
     js("(()=>{const select=document.querySelector('select[aria-label=\"节点 93运行状态\"]');select.value='bypass';select.dispatchEvent(new Event('change',{bubbles:true}))})()")
     def select_field(field_id,value):
         js("(()=>{const s=document.getElementById("+json.dumps('field-'+field_id)+");s.value="+json.dumps(value)+";s.dispatchEvent(new Event('change',{bubbles:true}))})()")

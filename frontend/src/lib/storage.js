@@ -48,10 +48,10 @@ export async function loadConfig() {
   config.drafts = workbench.drafts
   for (const workflow of config.workflows || []) {
     const state = workbench.modules?.[workflow.id]
-    if (state && workflow.runtime) {
-      workflow.runtime = state.runtime
-      workflow.branchNames = state.branchNames
-    }
+    if (!state) continue
+    if (workflow.runtime && state.runtime) workflow.runtime = state.runtime
+    if (state.branchNames) workflow.branchNames = state.branchNames
+    if (Array.isArray(state.promptOrder)) workflow.promptOrder = state.promptOrder
   }
   return config
 }

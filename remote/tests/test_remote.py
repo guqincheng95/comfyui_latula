@@ -12,7 +12,7 @@ from comfyui_latula_connector.protocol import operation
 
 class RemoteTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.received=[];self.runners=[];self.agent=None
+        self.received=[];self.runners=[];self.agent=None;self.idle=False
         self.media=b'fixture image bytes'; self.task='test-task'; self.name='猫+image.png'
         app=web.Application(client_max_size=550*1024*1024)
         async def stats(req):return web.json_response({'system':{'os':'fixture'}})
@@ -27,9 +27,12 @@ class RemoteTests(unittest.IsolatedAsyncioTestCase):
             self.received.append(('view',dict(req.query)));return web.Response(body=self.media,content_type='image/png')
         async def queue(req):
             if req.method=='POST':self.received.append(('cancel',await req.json()));return web.json_response({})
-            return web.json_response({'queue_pending':[[0,self.task]],'queue_running':[]})
+            return web.json_response({'queue_pending':[] if self.idle else [[0,self.task]],'queue_running':[]})
+        async def free(req):
+            self.received.append(('free',await req.json()))
+            return web.Response(status=200)
         for path,handler in [('/system_stats',stats),('/object_info',schema),('/view',view),('/history/{id}',history)]:app.router.add_get(path,handler)
-        app.router.add_post('/upload/image',upload);app.router.add_post('/prompt',prompt);app.router.add_route('*','/queue',queue)
+        app.router.add_post('/upload/image',upload);app.router.add_post('/prompt',prompt);app.router.add_route('*','/queue',queue);app.router.add_post('/free',free)
         self.comfy_port=await self.start(app)
         sha=lambda s:hashlib.sha256(s.encode()).hexdigest()
         self.relay_port=await self.start(create_app({'device-a':{'agent_sha256':sha('fixture-agent'),'mobile_sha256':sha('fixture-mobile')},'device-b':{'agent_sha256':sha('other-agent'),'mobile_sha256':sha('other-mobile')}}))
@@ -59,6 +62,15 @@ class RemoteTests(unittest.IsolatedAsyncioTestCase):
         async with self.session.get(self.address+'/view',params={**args,'filename':'other.png'}) as r:self.assertEqual(r.status,404)
         async with self.session.post(self.address+'/queue',json={'clear':True}) as r:self.assertEqual(r.status,403)
         async with self.session.post(self.address+'/queue',json={'delete':[self.task]}) as r:self.assertEqual(r.status,200)
+        flags={'unload_models':True,'free_memory':True}
+        async with self.session.post(self.address+'/free',json={'free_memory':True}) as r:self.assertEqual(r.status,400)
+        async with self.session.post(self.address+'/free',json=flags,headers={'Authorization':'Bearer fixture-agent'}) as r:self.assertEqual(r.status,401)
+        async with self.session.post(self.address+'/free',json=flags) as r:self.assertEqual(r.status,409)
+        self.assertFalse(any(action[0]=='free' for action in self.received))
+        self.idle=True
+        async with self.session.post(self.address+'/free',json=flags) as r:
+            self.assertEqual(r.status,200);self.assertTrue((await r.json())['accepted'])
+        self.assertIn(('free',flags),self.received)
         async with self.session.get(self.address+'/other') as r:self.assertEqual(r.status,403)
         async with self.session.get(self.address+'/system_stats',headers={'Authorization':'Bearer fixture-agent'}) as r:self.assertEqual(r.status,401)
         async with self.session.get(self.origin+'/latula/v1/devices/device-b/system_stats') as r:self.assertEqual(r.status,401)
@@ -103,6 +115,10 @@ class RemoteTests(unittest.IsolatedAsyncioTestCase):
             # Stop the actual signaling listener and its websocket. Established WebRTC must survive.
             relay_runner=self.runners.pop();await relay_runner.cleanup()
             _,data=await rpc('/system_stats');self.assertEqual(json.loads(data)['system']['os'],'fixture')
+            flags=b'{"unload_models":true,"free_memory":true}'
+            header,_=await rpc('/free','POST',flags);self.assertEqual(header['status'],409)
+            self.idle=True
+            header,data=await rpc('/free','POST',flags);self.assertEqual(header['status'],200);self.assertTrue(json.loads(data)['accepted'])
             sample=(b'latula-binary-'*((34*1024*1024)//14+1))[:34*1024*1024] # above old relay limit
             _,data=await rpc('/upload/image','POST',sample,'p2p.png');self.assertEqual(json.loads(data)['name'],'input.png');self.assertEqual(hashlib.sha256(self.received[-1][1]).digest(),hashlib.sha256(sample).digest())
             _,data=await rpc('/prompt','POST',b'{"prompt":{}}');self.assertEqual(json.loads(data)['prompt_id'],self.task)

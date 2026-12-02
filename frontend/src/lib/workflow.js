@@ -1,4 +1,4 @@
-export const DISPLAY_VERSION = '0.06.1'
+export const DISPLAY_VERSION = '0.06.2'
 export const TERMINAL = new Set(['SUCCEEDED', 'FAILED', 'CANCELED', 'INTERRUPTED'])
 export const STATUS = { UPLOADING: '上传中', SUBMITTING: '提交中', SUBMITTED: '已提交', PENDING: '排队中', RUNNING: '生成中', SUCCEEDED: '已完成', FAILED: '失败', CANCELED: '已取消', REVIEW: '提交状态待确认', INTERRUPTED: '上传已中断' }
 export const copy = value => JSON.parse(JSON.stringify(value))
@@ -35,6 +35,12 @@ export function isLink(value, graph) {
   return Array.isArray(value) && value.length === 2 && typeof value[1] === 'number' && graph[String(value[0])]
 }
 const labels = { width: '宽度', height: '高度', batch_size: '生成数量', seed: '随机种子', noise_seed: '随机种子', steps: '采样步数', cfg: '提示词引导', denoise: '重绘强度', sampler_name: '采样器', scheduler: '调度器', ckpt_name: '模型', unet_name: '扩散模型', lora_name: 'LoRA', strength_model: '模型强度', strength_clip: '文本强度', text: '提示词', prompt: '提示词', positive: '正向提示词', negative: '反向提示词', text_g: '全局提示词', text_l: '局部提示词', clip_l: 'CLIP 提示词', t5xxl: 'T5 提示词', image: '参考图片', video: '参考视频', audio: '音频素材', filename_prefix: '输出文件前缀', fps: '帧率', frame_rate: '帧率', length: '帧数', guidance: '引导强度' }
+// ComfyUI built-in ResolutionSelector accepts the complete enum value.
+const resolutionRatios = [
+  '1:1 (Square)', '2:3 (Portrait Photo)', '3:2 (Photo)',
+  '3:4 (Portrait Standard)', '4:3 (Standard)', '9:16 (Portrait Widescreen)',
+  '16:9 (Widescreen)', '21:9 (Ultrawide)',
+]
 const common = new Set(['width', 'height', 'batch_size', 'seed', 'noise_seed', 'steps', 'cfg', 'denoise', 'sampler_name', 'scheduler', 'guidance'])
 // A registry of adapters, rather than a separate screen per workflow.
 // Add a class-specific field resolver here when a custom node needs special handling.
@@ -77,14 +83,17 @@ export function assembleWorkflow(graph, objectInfo = null) {
       if (/showAnything/i.test(node.class_type) && name === 'text') continue
       const meta = definition?.[name], type = meta?.[0], opts = meta?.[1] || {}
       let kind = typeof value === 'boolean' ? 'toggle' : typeof value === 'number' ? 'number' : 'text'
-      if (Array.isArray(type)) kind = 'select'
+      const serverChoices = Array.isArray(type) ? type : type === 'COMBO' && Array.isArray(opts.options) ? opts.options : null
+      const resolutionFallback = !serverChoices?.length && node.class_type === 'ResolutionSelector' && name === 'aspect_ratio'
+      const choices = resolutionFallback ? resolutionRatios : serverChoices
+      if (choices) kind = 'select'
       else if (type === 'INT' || type === 'FLOAT') kind = 'number'
       else if (type === 'BOOLEAN') kind = 'toggle'
       if (adapter?.file?.[name]) kind = adapter.file[name]
       else if (opts.image_upload) kind = 'image'
       else if (opts.video_upload) kind = 'video'
       else if (opts.audio_upload) kind = 'audio'
-      else if (typeof value === 'string' && (opts.multiline || /^(text|prompt|positive|negative|clip_l|t5xxl)$/.test(name) || (/TextEncode/.test(node.class_type) && /^(text_g|text_l)$/.test(name)) || (adapter?.multiline && /value|string/i.test(name)))) kind = 'textarea'
+      else if (!choices && typeof value === 'string' && (opts.multiline || /^(text|prompt|positive|negative|clip_l|t5xxl)$/.test(name) || (/TextEncode/.test(node.class_type) && /^(text_g|text_l)$/.test(name)) || (adapter?.multiline && /value|string/i.test(name)))) kind = 'textarea'
       const file = ['image', 'video', 'audio'].includes(kind)
       const role = roles[nodeId]
       let label = labels[name] || name
@@ -93,10 +102,10 @@ export function assembleWorkflow(graph, objectInfo = null) {
       const enabled = !(file && roots.length && !ancestors.has(nodeId))
       if (!enabled) warnings.push('素材节点「' + (node._meta?.title || node.class_type) + '」未连接到已识别的媒体输出，已默认停用此输入。可在模块调整中重新启用；原工作流节点保持不变。')
       const template = kind === 'textarea' && (/system.?prompt|固定提示词|系统提示词/i.test(node._meta?.title || '') || String(value).length > 2048)
-      const options = kind === 'select' ? type.map(String) : undefined
+      const options = kind === 'select' ? choices.map(String) : undefined
       const optionMissing = !!options && !options.includes(String(value))
       if (optionMissing) options.unshift(String(value))
-      fields.push({ id: nodeId + '::' + name, nodeId, name, label, nodeTitle: node._meta?.title || node.class_type, kind, default: value, valueType: typeof value, enabled, advanced: template || !(file || kind === 'textarea' || common.has(name)), min: opts.min, max: opts.max, step: opts.step || (type === 'INT' || Number.isInteger(value) ? 1 : 0.01), options, optionMissing })
+      fields.push({ id: nodeId + '::' + name, nodeId, name, label, nodeTitle: node._meta?.title || node.class_type, kind, default: value, valueType: typeof value, enabled, advanced: template || !(file || kind === 'textarea' || common.has(name)), min: opts.min, max: opts.max, step: opts.step || (type === 'INT' || Number.isInteger(value) ? 1 : 0.01), options, optionMissing, optionSource: resolutionFallback ? 'ComfyUI 内置分辨率选择器' : undefined })
       count++
     }
     if (!count && !schema && !adapter && !/Save|Encode|Decode|Loader|Sampler|Latent|Conditioning|Model|ImageScale|Preview|showAnything|Comparer/.test(node.class_type)) warnings.push('节点 ' + (node._meta?.title || node.class_type) + ' 未发现可编辑的基础字段；特殊交互可能需要适配。')

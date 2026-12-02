@@ -24,6 +24,7 @@ def object_info(graph):
 RH_JOBS={}
 RH_UPLOADS=[]
 JOBS={}
+RESOURCE_RELEASES=[]
 UPLOADS=[]
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self,*a,**kw):super().__init__(*a,directory=str(ROOT/'dist'),**kw)
@@ -53,12 +54,13 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_response(200);self.send_header('Content-Type','image/svg+xml');self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data);return
         if p=='/test-fixture.json':
             data=(ROOT/'tests/fixtures/basic-api.json').read_bytes();self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(data);return
+        if p=='/test-resource-releases':return self.out(RESOURCE_RELEASES)
         if p=='/test-captured':return self.out(JOBS)
         if p=='/test-runninghub':return self.out(RH_JOBS)
         if p=='/test-runninghub-uploads':return self.out(RH_UPLOADS)
         return super().do_GET()
     def do_POST(self):
-        if self.path in ('/prompt','/upload/image','/queue'):self.path='/mock'+self.path
+        if self.path in ('/prompt','/upload/image','/queue','/free'):self.path='/mock'+self.path
         if self.headers.get('Transfer-Encoding','').lower()=='chunked':
             chunks=[]
             while True:
@@ -102,6 +104,9 @@ class Handler(SimpleHTTPRequestHandler):
             payload=json.loads(body);key='protocol-'+str(len(JOBS)+1)
             JOBS[key]={'created':time.time(),'request':payload,'uploads':list(UPLOADS)}
             return self.out({'prompt_id':key,'number':0,'node_errors':{}})
+        if self.path=='/mock/free':
+            RESOURCE_RELEASES.append(json.loads(body))
+            self.send_response(200);self.send_header('Content-Length','0');self.end_headers();return
         if self.path=='/mock/queue':return self.out({})
         return self.out({'error':'unknown'},404)
 ThreadingHTTPServer(('0.0.0.0',5173),Handler).serve_forever()

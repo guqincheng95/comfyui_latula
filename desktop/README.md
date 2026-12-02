@@ -1,10 +1,10 @@
-# 拉图 · 连接助手 Windows 0.01
+# 拉图 · 连接助手 Windows 0.02
 
 独立子应用，复用拉图 0.06 的 ComfyUI 专用远程连接协议。与手机客户端同仓库、独立版本与发布标签，不修改 APK 的版本或签名。
 
 ## 普通用户
 
-1. 从 [Windows 子应用发布页](https://github.com/guqincheng95/comfyui_latula/releases/tag/desktop-v0.01) 下载 `Latula-Connector-Assistant-v0.01.exe`，双击运行（Windows x64）。
+1. 从 [Windows 子应用发布页](https://github.com/guqincheng95/comfyui_latula/releases/tag/desktop-v0.02) 下载 `Latula-Connector-Assistant-v0.02.exe`，双击运行（Windows x64）。
 2. 由部署人员完成 HTTPS 信令及 STUN 配置，并提供对应的 `connector.json` 与 `phone-pairing.json`。无需自己编辑文件；点「导入配对资料」选择 connector.json，自动读取同目录 phone-pairing.json。也可单独补充手机配对。
 3. 正常启动自己的 ComfyUI，确认本地端口（默认 8188），点击「检测服务」「启动连接」。电脑运行组件独立于 ComfyUI，不必安装 Python、自定义节点或依赖。
 4. 将手机配对信息通过自己可控的私密方式传到手机，然后在拉图 0.06 装配工作流 → 配对远程电脑 → 粘贴手机配对 JSON。二维码只能用于支持读取/复制纯文本的系统扫码功能；0.06 APK 尚无内置二维码扫描。

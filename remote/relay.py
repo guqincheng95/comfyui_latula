@@ -9,7 +9,7 @@ import uuid
 import ssl
 from pathlib import Path
 from aiohttp import web, WSMsgType
-from comfyui_latula_connector.protocol import MAX_BODY, MAX_WIRE, operation
+from comfyui_latula_connector.protocol import MAX_BODY, MAX_WIRE, operation, valid_free_request
 from comfyui_latula_connector.p2p import validate_offer, ice_urls
 
 
@@ -65,7 +65,10 @@ def create_app(devices):
             try:sdp=validate_offer(json.loads(data)['sdp'])
             except (ValueError,KeyError,TypeError):raise web.HTTPBadRequest()
             body=b''
-        else:body=await request.read()
+        else:
+            body = await request.read()
+            if path == '/free' and not valid_free_request(body):
+                return web.json_response({'detail': 'invalid resource release request'}, status=400)
         if connected.get(device) is not ws or ws.closed: return web.json_response({'detail':'电脑连接组件离线'},status=503)
         if len(requests)>=4: return web.json_response({'detail':'远程通道繁忙'},status=429)
         identifier=uuid.uuid4().hex;future=asyncio.get_running_loop().create_future();requests[identifier]=future
