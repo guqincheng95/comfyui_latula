@@ -14,7 +14,7 @@ import RemotePreview from './components/RemotePreview.vue'
 import { P2P_UPLOAD, remoteRoute, dropPeer } from './lib/p2p'
 import { remoteAddress, saveRemotePairing, removeRemotePairing } from './lib/remote'
 import { assembleWorkflow, copy, defaults, DISPLAY_VERSION, normalizeAddress, parseWorkflow, STATUS, TERMINAL, uid, validateValues } from './lib/workflow'
-import { loadConfig, saveConfig, saveWorkbenchState, loadTasks, saveTask, removeTask, clearThumbs } from './lib/storage'
+import { loadConfig, saveConfig, saveWorkbenchState, savePromptOrders, loadTasks, saveTask, removeTask, clearThumbs } from './lib/storage'
 import { checkConnection, submitTask, queryTask, cancelTask, readNodeDefinitions, freeComfyResources } from './lib/api'
 import { downloadOutput, clearNativeCache, readOutputBlob } from './lib/media'
 import { RUNNINGHUB_ORIGIN, runningHubId, outputBranches, assembleRunningHub, scopeGraph } from './lib/runninghub'
@@ -101,7 +101,9 @@ function movePrompt(id, offset) {
   order[first] = neighbor
   order[second] = id
   workflow.promptOrder = order
-  deferredSave()
+  const orders = Object.fromEntries(config.workflows.filter(item => item.promptOrder)
+    .map(item => [item.id, item.promptOrder]))
+  reportSave(savePromptOrders(orders))
 }
 const operations = [{id:'inputs',title:'图片输入',icon:'image',hint:'原图、多图参考与遮罩',empty:'当前功能无需上传图片。'}, {id:'prompts',title:'提示词输入',icon:'scroll',hint:'描述你想要的画面',empty:'当前功能沿用工作流内置提示。'}, {id:'sampling',title:'采样设置',icon:'gear',hint:'控制随机性、步数与画面生成',empty:'当前功能沿用工作流内置采样。'}]
 const selectedTask = computed(() => tasks.value.find(task => task.id === selectedTaskId.value))
@@ -140,8 +142,8 @@ function flushWorkbench() {
   if (saveTimer === undefined) return
   clearTimeout(saveTimer)
   saveTimer = undefined
-  const modules = Object.fromEntries(config.workflows.filter(workflow => workflow.runtime || workflow.promptOrder)
-    .map(workflow => [workflow.id, { runtime: workflow.runtime, branchNames: workflow.branchNames, promptOrder: workflow.promptOrder }]))
+  const modules = Object.fromEntries(config.workflows.filter(workflow => workflow.runtime)
+    .map(workflow => [workflow.id, { runtime: workflow.runtime, branchNames: workflow.branchNames }]))
   return reportSave(saveWorkbenchState({ revision: config.workbenchRevision || '', drafts: config.drafts, modules }))
 }
 function deferredSave() {

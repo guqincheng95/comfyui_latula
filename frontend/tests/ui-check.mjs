@@ -276,8 +276,8 @@ assert.deepEqual(await promptIds(),['153::value','118::text'])
 await page.waitForFunction(()=>new Promise(resolve=>{
  const request=indexedDB.open('latula-v1')
  request.onsuccess=()=>{
-  const db=request.result,read=db.transaction('config').objectStore('config').get('workbench')
-  read.onsuccess=()=>{db.close();resolve(Object.values(read.result?.modules||{}).some(m=>m.promptOrder?.[0]==='153::value'))}
+  const db=request.result,read=db.transaction('config').objectStore('config').get('prompt-orders')
+  read.onsuccess=()=>{db.close();resolve(Object.values(read.result||{}).some(order=>order[0]==='153::value'))}
  }
 }))
 await page.getByLabel('画幅比例',{exact:true}).selectOption('16:9 (Widescreen)')
@@ -287,7 +287,7 @@ await page.getByText('ComfyUI 已接收卸载模型和释放缓存请求',{exact
 assert.deepEqual(await (await fetch('http://127.0.0.1:5173/test-resource-releases')).json(),[{unload_models:true,free_memory:true}])
 await page.reload()
 await page.getByRole('button',{name:'进入工作流',exact:true}).click()
-assert.deepEqual(await promptIds(),['153::value','118::text'])
+assert.deepEqual(await promptIds(),['153::value','118::text'],JSON.stringify(await readSavedConfigPart('prompt-orders')))
 assert.deepEqual(errors,[])
 console.log('PASS: prompt sources exclude concatenate and fixed text, prompt order persists, textarea expands and shrinks, built-in resolution dropdown and idle resource release.')
 await browser.close()

@@ -28,6 +28,7 @@ export const saveThumb = (id, blob) => entry('thumbs', 'readwrite', store => sto
 export const clearThumbs = () => entry('thumbs', 'readwrite', store => store.clear())
 const configKey = 'latula-config-v1'
 const workbenchKey = 'latula-workbench-v1'
+const promptOrdersKey = 'latula-prompt-orders-v1'
 let configWrites = Promise.resolve()
 
 async function getConfigPart(nativeKey, recordKey) {
@@ -39,19 +40,19 @@ async function getConfigPart(nativeKey, recordKey) {
 }
 
 export async function loadConfig() {
-  const [base, workbench] = await Promise.all([
+  const [base, workbench, promptOrders] = await Promise.all([
     getConfigPart(configKey, 'main'),
     getConfigPart(workbenchKey, 'workbench').catch(() => null),
+    getConfigPart(promptOrdersKey, 'prompt-orders').catch(() => null),
   ])
   const config = base || {}
-  if (!workbench || workbench.revision !== (config.workbenchRevision || '')) return config
-  config.drafts = workbench.drafts
+  const matchingWorkbench = workbench?.revision === (config.workbenchRevision || '')
+  if (matchingWorkbench) config.drafts = workbench.drafts
   for (const workflow of config.workflows || []) {
-    const state = workbench.modules?.[workflow.id]
-    if (!state) continue
-    if (workflow.runtime && state.runtime) workflow.runtime = state.runtime
-    if (state.branchNames) workflow.branchNames = state.branchNames
-    if (Array.isArray(state.promptOrder)) workflow.promptOrder = state.promptOrder
+    const state = matchingWorkbench ? workbench.modules?.[workflow.id] : null
+    if (workflow.runtime && state?.runtime) workflow.runtime = state.runtime
+    if (state?.branchNames) workflow.branchNames = state.branchNames
+    if (Array.isArray(promptOrders?.[workflow.id])) workflow.promptOrder = promptOrders[workflow.id]
   }
   return config
 }
@@ -67,3 +68,4 @@ function saveConfigPart(nativeKey, recordKey, value) {
 
 export const saveConfig = config => saveConfigPart(configKey, 'main', config)
 export const saveWorkbenchState = state => saveConfigPart(workbenchKey, 'workbench', state)
+export const savePromptOrders = orders => saveConfigPart(promptOrdersKey, 'prompt-orders', orders)
