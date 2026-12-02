@@ -1,8 +1,8 @@
 # 拉图 · comfyui_latula
 
-版本 **0.06.1 工作台流畅度测试版**（npm 版本 0.0.9，Android versionCode 311）。
+版本 **0.06.2 工作台交互测试版**（npm 版本 0.0.10，Android versionCode 312）。
 
-**[下载 Android APK](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.06.1/latula-v0.06.1-test.apk)** · [版本发布页 / Releases](https://github.com/guqincheng95/comfyui_latula/releases/tag/v0.06.1)
+**[下载 Android APK](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.06.2/latula-v0.06.2-test.apk)** · [版本发布页 / Releases](https://github.com/guqincheng95/comfyui_latula/releases/tag/v0.06.2)
 
 手机安装请下载 `.apk` 文件；发布页中的 Source code 是源码压缩包。
 
@@ -14,11 +14,11 @@
 
 支持 WebRTC P2P 优先、HTTPS 中继兜底、电脑插件和 APK 内置配对。详见 [远程连接部署说明](docs/REMOTE_CONNECTION.md) 和 [本地工作组部署提示词](docs/LOCAL_DEPLOYMENT_PROMPT_0.06.md)。需要自有公网 HTTPS 信令和 STUN；未配置时直接使用原局域网/云端接口。
 
-[电脑插件 ZIP](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.06/latula-remote-connector-v0.06.zip) · [中继服务 ZIP](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.06/latula-remote-relay-v0.06.zip)
+[电脑插件 ZIP](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.06.2/latula-remote-connector-v0.06.2.zip) · [中继服务 ZIP](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.06.2/latula-remote-relay-v0.06.2.zip)
 
 ## Windows 子应用 · 拉图连接助手
 
-独立的桌面便携程序，内置 0.06 连接协议与运行环境，不要求用户安装 Python 或编辑自定义节点。支持导入配对、DPAPI 加密、启停、P2P 会话状态、诊断、系统托盘与旧插件迁移。独立版本 `desktop-v0.01`（已发布）；**[下载 Windows 连接助手 EXE](https://github.com/guqincheng95/comfyui_latula/releases/download/desktop-v0.01/Latula-Connector-Assistant-v0.01.exe)** · [使用指南与源码](desktop/README.md)。不影响手机 APK 更新及签名。
+独立的桌面便携程序，内置 0.06 连接协议与运行环境，不要求用户安装 Python 或编辑自定义节点。支持导入配对、DPAPI 加密、启停、P2P 会话状态、诊断、系统托盘与旧插件迁移。独立版本 `desktop-v0.02`（已发布）；**[下载 Windows 连接助手 EXE](https://github.com/guqincheng95/comfyui_latula/releases/download/desktop-v0.02/Latula-Connector-Assistant-v0.02.exe)** · [使用指南与源码](desktop/README.md)。不影响手机 APK 更新及签名。
 
 ## 已实现
 
