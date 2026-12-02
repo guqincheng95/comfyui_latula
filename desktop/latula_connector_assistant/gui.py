@@ -20,10 +20,11 @@ class App:
     def __init__(self,root,vault=None,*,enable_tray=True,auto_diagnose=True):
         self.root=root;self.vault=vault or Vault();self.events=SimpleQueue();self.runtime=Runtime(self.events)
         self.bundle=None;self.comfy_root=None;self.diagnosing=False;self.exiting=False;self.tray=None;self.tray_ready=False
-        self.auto_diagnose=auto_diagnose;self.last_check=0;self.clipboard_secret=None
+        self.auto_diagnose=auto_diagnose;self.last_check=0;self.clipboard_secret=None;self.clipboard_timer=None
         root.title("拉图 · 连接助手  "+VERSION);root.geometry("1000x660");root.minsize(860,610);root.configure(bg=BG)
         root.protocol("WM_DELETE_WINDOW",self.hide)
         self.pair_info=tk.StringVar(value="尚未配对｜导入服务端提供的电脑配对文件")
+        self.phone_info=tk.StringVar()
         self.server_info=tk.StringVar(value="—");self.device_info=tk.StringVar(value="—")
         self.local_info=tk.StringVar(value="未检测");self.relay_info=tk.StringVar(value="未连接")
         self.p2p_info=tk.StringVar(value="未连接");self.run_info=tk.StringVar(value="已停止")
@@ -62,7 +63,7 @@ class App:
         self.label(lf,var=self.pair_info,color=MUTED,size=9,wraplength=400).pack(fill="x")
         row=tk.Frame(lf,bg=PANEL);row.pack(fill="x",pady=(10,14))
         self.import_btn=self.button(row,"导入配对资料",self.choose_pair,True);self.import_btn.pack(side="left",fill="x",expand=True,padx=(0,5))
-        self.add_phone_btn=self.button(row,"补充手机配对",self.choose_phone);self.add_phone_btn.pack(side="left",fill="x",expand=True,padx=(5,0))
+        self.add_phone_btn=self.button(row,"导入手机配对文件",self.choose_phone);self.add_phone_btn.pack(side="left",fill="x",expand=True,padx=(5,0))
         for title,var in [("信令服务器",self.server_info),("设备编号",self.device_info)]:
             self.label(lf,title,color=MUTED,size=9).pack(fill="x")
             self.label(lf,var=var,size=10,wraplength=390).pack(fill="x",pady=(2,8))
@@ -94,24 +95,30 @@ class App:
         self.copy_btn=self.button(phone,"复制配对",self.copy_pairing);self.copy_btn.pack(side="left",fill="x",expand=True,padx=(0,4))
         self.qr_btn=self.button(phone,"显示二维码",self.show_qr);self.qr_btn.pack(side="left",fill="x",expand=True,padx=4)
         self.export_btn=self.button(phone,"导出",self.export_phone);self.export_btn.pack(side="left",fill="x",expand=True,padx=(4,0))
-        self.label(rf,"0.06 手机端为粘贴配对 JSON；若系统扫码支持复制，也可使用。",color=MUTED,size=9,wraplength=310).pack(fill="x")
+        self.label(rf,var=self.phone_info,color=MUTED,size=9,wraplength=320).pack(fill="x")
         footer=tk.Frame(self.root,bg=BG);footer.pack(fill="x",padx=26,pady=13)
         self.label(footer,var=self.footer,color=MUTED,size=9,bg=BG,wraplength=600).pack(side="left",fill="x",expand=True)
         self.clear_btn=self.button(footer,"清除本机配对",self.clear);self.clear_btn.pack(side="right",padx=(6,0))
         self.button(footer,"退出",self.quit).pack(side="right",padx=(8,0))
 
-    def _refresh(self):
+    def _refresh(self, *, update_port=True):
         active=self.runtime.running
         if self.bundle:
-            agent=self.bundle["agent"];self.pair_info.set("配对已导入 · 当前 Windows 用户加密保存")
+            agent=self.bundle["agent"];self.pair_info.set("电脑配对已导入 · 当前 Windows 用户加密保存")
             self.server_info.set(agent["relay"]);device=agent["device"];self.device_info.set(device[:8]+"…"+device[-4:])
-            if not active:self.port.set(str(agent["comfy_port"]))
+            if update_port and not active:self.port.set(str(agent["comfy_port"]))
         else:
             self.pair_info.set("尚未配对｜导入服务端提供的电脑配对文件");self.server_info.set("—");self.device_info.set("—")
         have_phone=bool(self.bundle and self.bundle.get("phone"))
-        for btn,enabled in [(self.import_btn,not active),(self.add_phone_btn,bool(self.bundle) and not active),
+        if have_phone:
+            self.phone_info.set("手机配对已就绪。用系统扫一扫复制二维码中的 JSON，再到拉图「配对远程电脑」粘贴。")
+        elif self.bundle:
+            self.phone_info.set("尚缺手机配对文件。点击上方操作或「导入手机配对文件」，选择同一设备的 phone-pairing.json。")
+        else:
+            self.phone_info.set("请先导入电脑配对文件 connector.json。")
+        for btn,enabled in [(self.import_btn,not active),(self.add_phone_btn,bool(self.bundle)),
                          (self.start_btn,bool(self.bundle) and not active),(self.stop_btn,active),
-                         (self.copy_btn,have_phone),(self.qr_btn,have_phone),(self.export_btn,have_phone),
+                         (self.copy_btn,bool(self.bundle)),(self.qr_btn,bool(self.bundle)),(self.export_btn,bool(self.bundle)),
                          (self.clear_btn,bool(self.bundle) and not active),(self.migrate_btn,bool(self.comfy_root) and not active),
                          (self.path_btn,not active),(self.port_entry,not active)]:
             btn.configure(state="normal" if enabled else "disabled")
@@ -127,11 +134,33 @@ class App:
         except Exception:messagebox.showerror("无法导入","请选择服务端生成的合法电脑配对资料，以及同目录匹配的手机配对资料。");return
         self.check()
     def choose_phone(self):
-        if not self.bundle or self.runtime.running:return
-        path=filedialog.askopenfilename(title="选择 phone-pairing.json",filetypes=[("配对文件","*.json")])
-        if not path:return
-        try:self.set_bundle(validate(self.bundle["agent"],read_json(path)))
-        except Exception:messagebox.showerror("无法导入","此手机配对资料与当前电脑不匹配。")
+        if not self.bundle:
+            return False
+        path = filedialog.askopenfilename(
+            parent=self.root, title="选择同一设备的手机配对文件 phone-pairing.json",
+            filetypes=[("配对文件", "*.json")],
+        )
+        if not path:
+            self.footer.set("未导入手机配对文件。可再次点击导入、显示二维码、复制配对或导出。")
+            return False
+        try:
+            phone = read_json(path)
+            if not isinstance(phone, dict):
+                raise ValueError("手机配对文件应为 JSON 对象")
+            bundle = validate(self.bundle["agent"], phone)
+        except (OSError, ValueError):
+            messagebox.showerror("无法导入", "请选择服务端为当前设备生成的 phone-pairing.json。", parent=self.root)
+            return False
+        try:
+            self.vault.save(bundle)
+        except Exception:
+            messagebox.showerror("保存失败", "无法加密保存手机配对资料，请检查本机文件权限。", parent=self.root)
+            return False
+        # The running connection uses the unchanged agent credentials.
+        self.bundle = bundle
+        self._refresh(update_port=False)
+        self.footer.set("手机配对已导入，可以显示二维码、复制或导出。")
+        return True
     def choose_root(self):
         path=filedialog.askdirectory(title="选择 ComfyUI 根目录（或启动器整合包目录）")
         if path:
@@ -169,7 +198,11 @@ class App:
             self.bundle=validate(agent,self.bundle.get("phone"));self.vault.save(self.bundle)
             self.runtime.start(agent)
         except Exception:messagebox.showerror("启动失败","请检查本地端口及配对资料。");return
-        self.run_info.set("运行中");self.footer.set("连接助手已启动；保持 ComfyUI 运行，手机即可尝试配对。")
+        self.run_info.set("运行中")
+        if self.bundle.get("phone"):
+            self.footer.set("连接助手已启动；保持 ComfyUI 运行，手机即可尝试配对。")
+        else:
+            self.footer.set("连接助手已启动。手机配对可在运行中补充。")
         self._refresh();self.check()
     def stop(self):
         self.runtime.stop();self.footer.set("正在关闭远程通道；不会停止 ComfyUI 或取消已提交任务。")
@@ -177,34 +210,83 @@ class App:
     def _phone_text(self):
         if not self.bundle or not self.bundle.get("phone"):raise ValueError("没有手机配对")
         return json.dumps(self.bundle["phone"],ensure_ascii=False,separators=(",",":"))
+    def _phone_for_action(self):
+        if not self.bundle:
+            return None
+        if not self.bundle.get("phone") and not self.choose_phone():
+            return None
+        return self._phone_text()
+
     def copy_pairing(self):
+        text = self._phone_for_action()
+        if text is None:
+            return
         try:
-            text=self._phone_text();self.root.clipboard_clear();self.root.clipboard_append(text)
-            self.clipboard_secret=text
-            self.root.after(60000,lambda:self._clear_clipboard(text))
+            self.root.clipboard_clear()
+            self.root.clipboard_append(text)
+            self.root.update_idletasks()
+            self.clipboard_secret = text
+            if self.clipboard_timer is not None:
+                self.root.after_cancel(self.clipboard_timer)
+            self.clipboard_timer = self.root.after(60000, lambda: self._clear_clipboard(text))
             self.footer.set("已复制手机配对内容。请私密传到手机粘贴；60 秒后尝试清空剪贴板。")
-        except Exception:messagebox.showerror("复制失败","请重新导入手机配对。")
+        except tk.TclError:
+            messagebox.showerror("复制失败", "暂时无法写入剪贴板，请重试或使用导出。", parent=self.root)
+
     def _clear_clipboard(self,text):
+        self.clipboard_timer = None
         try:
             if self.root.clipboard_get()==text:self.root.clipboard_clear()
         except tk.TclError:pass
         if self.clipboard_secret==text:self.clipboard_secret=None
     def show_qr(self):
+        text = self._phone_for_action()
+        if text is None:
+            return
+        window = None
         try:
             import qrcode
             from PIL import ImageTk
-            image=qrcode.make(self._phone_text(),box_size=6,border=3).convert("RGB")
-            w=tk.Toplevel(self.root);w.title("拉图 · 私密手机配对");w.configure(bg=BG);w.transient(self.root)
-            pic=ImageTk.PhotoImage(image);label=tk.Label(w,image=pic,bg=BG);label.image=pic;label.pack(padx=20,pady=20)
-            self.label(w,"二维码包含手机访问凭据，请勿分享截图。\n0.06 手机端需粘贴 JSON；可用系统扫码复制。",color=LIGHT,bg=BG).pack(padx=20,pady=(0,10))
-            self.button(w,"关闭",w.destroy).pack(pady=(0,15))
-        except Exception:messagebox.showerror("二维码无法打开","可使用复制或导出手机配对。")
+            qr = qrcode.QRCode(border=4)
+            qr.add_data(text)
+            qr.make(fit=True)
+            qr.box_size = max(2, 360 // (qr.modules_count + 2 * qr.border))
+            image = qr.make_image().convert("RGB")
+            window = tk.Toplevel(self.root)
+            window.title("拉图 · 私密手机配对")
+            window.configure(bg=BG)
+            window.transient(self.root)
+            pic = ImageTk.PhotoImage(image, master=window)
+            label = tk.Label(window, image=pic, bg=BG)
+            label.image = pic
+            label.pack(padx=20, pady=20)
+            self.label(window, "用手机系统扫一扫，复制识别结果，再到拉图「配对远程电脑」粘贴。\n二维码包含手机访问凭据，请妥善保管。", color=LIGHT, bg=BG, wraplength=360).pack(padx=20, pady=(0, 10))
+            self.button(window, "关闭", window.destroy).pack(pady=(0, 15))
+            window.lift()
+            self.footer.set("已打开手机配对二维码。")
+        except Exception:
+            if window is not None:
+                window.destroy()
+            messagebox.showerror("二维码无法打开", "可使用复制或导出手机配对。", parent=self.root)
+
     def export_phone(self):
-        if not messagebox.askyesno("私密导出","配对文件包含访问凭据，仅供自己的手机导入。请勿上传至公开位置。继续？"):return
-        path=filedialog.asksaveasfilename(title="私密保存手机配对",initialfile="phone-pairing.json",defaultextension=".json",filetypes=[("JSON 文件","*.json")])
-        if path:
-            try:Path(path).write_text(self._phone_text(),encoding="utf-8");self.footer.set("手机配对文件已导出，请妥善保管。")
-            except Exception:messagebox.showerror("导出失败","无法保存到选定位置。")
+        text = self._phone_for_action()
+        if text is None:
+            return
+        if not messagebox.askyesno("私密导出", "配对文件包含访问凭据，仅供自己的手机使用。继续？", parent=self.root):
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self.root, title="私密保存手机配对", initialfile="phone-pairing.json",
+            defaultextension=".json", filetypes=[("JSON 文件", "*.json")],
+        )
+        if not path:
+            return
+        try:
+            Path(path).write_text(text, encoding="utf-8")
+            self.footer.set("手机配对文件已导出，请妥善保管。")
+        except OSError:
+            messagebox.showerror("导出失败", "无法保存到选定位置。", parent=self.root)
+
     def clear(self):
         if self.runtime.running:return
         if not messagebox.askyesno("清除本机配对","仅删除此 Windows 用户的已保存配对资料，不撤销服务器配对。继续？"):return

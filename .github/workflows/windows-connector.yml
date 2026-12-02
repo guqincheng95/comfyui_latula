@@ -53,7 +53,7 @@ jobs:
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "EXE smoke test timed out" }
           if ($p.ExitCode -ne 0) { if (Test-Path $report) { Get-Content $report }; throw "EXE smoke test failed" }
           $result = Get-Content $report | ConvertFrom-Json
-          if (-not ($result.ok -and $result.frozen -and $result.dpapi -and $result.gui -and $result.qr)) { throw "Frozen EXE validation failed" }
+          if (-not ($result.ok -and $result.frozen -and $result.dpapi -and $result.gui -and $result.qr -and $result.clipboard -and $result.export -and $result.agent_only)) { throw "Frozen EXE validation failed" }
           Get-Content $report
           $digest = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLower()
           "$digest  $(Split-Path $exe -Leaf)" | Set-Content -Encoding ascii dist/SHA256SUMS.txt

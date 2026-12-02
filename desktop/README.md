@@ -1,13 +1,13 @@
-# 拉图 · 连接助手 Windows 0.02
+# 拉图 · 连接助手 Windows 0.03
 
 独立子应用，复用拉图 0.06 的 ComfyUI 专用远程连接协议。与手机客户端同仓库、独立版本与发布标签，不修改 APK 的版本或签名。
 
 ## 普通用户
 
-1. 从 [Windows 子应用发布页](https://github.com/guqincheng95/comfyui_latula/releases/tag/desktop-v0.02) 下载 `Latula-Connector-Assistant-v0.02.exe`，双击运行（Windows x64）。
-2. 由部署人员完成 HTTPS 信令及 STUN 配置，并提供对应的 `connector.json` 与 `phone-pairing.json`。无需自己编辑文件；点「导入配对资料」选择 connector.json，自动读取同目录 phone-pairing.json。也可单独补充手机配对。
+1. 从 [Windows 子应用发布页](https://github.com/guqincheng95/comfyui_latula/releases/tag/desktop-v0.03) 下载 `Latula-Connector-Assistant-v0.03.exe`，双击运行（Windows x64）。
+2. 由部署人员完成 HTTPS 信令及 STUN 配置，并提供对应的 `connector.json` 与 `phone-pairing.json`。无需自己编辑文件；点「导入配对资料」选择 connector.json，自动读取同目录 phone-pairing.json。若只导入了电脑文件，点击任一手机配对操作即可选择同一设备的 phone-pairing.json。也可以通过「导入手机配对文件」单独补充，运行中的电脑连接会继续使用原凭据。
 3. 正常启动自己的 ComfyUI，确认本地端口（默认 8188），点击「检测服务」「启动连接」。电脑运行组件独立于 ComfyUI，不必安装 Python、自定义节点或依赖。
-4. 将手机配对信息通过自己可控的私密方式传到手机，然后在拉图 0.06 装配工作流 → 配对远程电脑 → 粘贴手机配对 JSON。二维码只能用于支持读取/复制纯文本的系统扫码功能；0.06 APK 尚无内置二维码扫描。
+4. 将手机配对信息通过自己可控的私密方式传到手机，然后在拉图装配工作流 → 配对远程电脑 → 粘贴「手机配对 JSON」。二维码可用支持复制纯文本的手机系统扫一扫识别，再把完整 JSON 粘贴到该输入框。若扫码工具只能预览或搜索文本，使用连接助手的「复制配对」或「导出」，再通过私密渠道传给手机。0.06.2 APK 没有内置扫描入口。
 5. 电脑关窗口可进入系统托盘，点击托盘恢复或主动退出。停止助手仅断开连接，不会关闭 ComfyUI 或取消其已提交任务。
 
 若安装过旧的自定义节点版：选择 ComfyUI 安装目录（支持整合包内 ComfyUI 子目录），点击「迁移旧插件」，经确认后将旧 connector.json 改名备份。请在无任务时正常重启 ComfyUI，再启动助手，避免一台设备同时注册两次。不要同时运行旧插件和独立助手。未选择路径不会自动搜索整个磁盘。
