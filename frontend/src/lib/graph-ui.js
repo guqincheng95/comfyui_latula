@@ -44,11 +44,11 @@ export function parseCanvasMetadata(raw) {
   }).map(([id]) => id) }))
   return { nodes, groups }
 }
-export function bypassLinks(graph, id, catalog = {}, canvas = {}) {
+export function bypassLinks(graph, id, catalog = {}, canvas = {}, outputSlots) {
   const node = graph[id], schema = catalog[node?.class_type], definition = defs(schema)
   if (!node) throw new Error('节点不存在')
   const outputs = schema?.output || canvas.nodes?.[id]?.outputs?.map(p => p.type)
-  const used = [...new Set(Object.values(graph).flatMap(n => Object.values(n.inputs).filter(v => isLink(v, graph) && String(v[0]) === id).map(v => v[1])))]
+  const used = outputSlots ? [...(outputSlots.get(id) || [])] : [...new Set(Object.values(graph).flatMap(n => Object.values(n.inputs).filter(v => isLink(v, graph) && String(v[0]) === id).map(v => v[1])))]
   const inputs = Object.entries(node.inputs).filter(([, v]) => isLink(v, graph))
   const result = {}
   for (const slot of used) {
@@ -63,39 +63,78 @@ export function bypassLinks(graph, id, catalog = {}, canvas = {}) {
   if (!used.length) throw new Error('此节点没有需要透传的输出，使用停用控制')
   return result
 }
-export function compileGraph(graph, fields, values = {}, runtime = {}, catalog = {}, canvas = {}, uploaded = {}) {
-  const input = materializeGraph(graph, fields, values, uploaded), result = {}, visiting = new Set(), controls = new Set()
+export function indexOutputSlots(graph) {
+  const slots = new Map()
+  for (const node of Object.values(graph)) for (const link of Object.values(node.inputs)) {
+    if (!isLink(link, graph)) continue
+    const id = String(link[0])
+    if (!slots.has(id)) slots.set(id, new Set())
+    slots.get(id).add(link[1])
+  }
+  return slots
+}
+
+function traceGraph(input, runtime, catalog, canvas, switchValue, includeNodes, outputSlots) {
+  const graph = {}, visited = new Set(), visiting = new Set(), controls = new Set(), bypass = new Map()
   const modes = runtime.nodeModes || {}
-  const roots = runtime.outputs?.length ? runtime.outputs : []
+  const roots = runtime.outputs || []
+
   function resolve(link, chain = new Set()) {
     const [source, slot] = link, id = String(source), node = input[id]
     if (!node) throw new Error('连接源节点不存在：' + id)
     if (chain.has(id)) throw new Error('旁路或开关形成了循环连接')
-    const next = new Set(chain).add(id), mode = modes[id] || 'enabled'
-    if (mode === 'muted') throw new Error('当前执行路径依赖已停用的节点「' + (node._meta?.title || node.class_type) + '」，请启用或选择其他模块')
-    if (mode === 'bypass') { controls.add(id); return resolve(bypassLinks(input, id, catalog, canvas)[slot], next) }
-    if (node.class_type === 'ComfySwitchNode' && typeof node.inputs.switch === 'boolean' && slot === 0) {
+    if (modes[id] === 'muted') throw new Error('当前执行路径依赖已停用的节点「' + (node._meta?.title || node.class_type) + '」，请启用或选择其他模块')
+    if (modes[id] === 'bypass') {
       controls.add(id)
-      const chosen = node.inputs[node.inputs.switch ? 'on_true' : 'on_false']
-      if (isLink(chosen, input)) return resolve(chosen, next)
+      if (!bypass.has(id)) bypass.set(id, bypassLinks(input, id, catalog, canvas, outputSlots))
+      return resolve(bypass.get(id)[slot], new Set(chain).add(id))
+    }
+    if (node.class_type === 'ComfySwitchNode' && slot === 0) {
+      const enabled = switchValue(id, node)
+      if (typeof enabled === 'boolean') {
+        controls.add(id)
+        const chosen = node.inputs[enabled ? 'on_true' : 'on_false']
+        if (isLink(chosen, input)) return resolve(chosen, new Set(chain).add(id))
+      }
     }
     trace(id)
     return [source, slot]
   }
+
   function trace(id) {
-    if (result[id]) return
+    if (visited.has(id)) return
     if (visiting.has(id)) throw new Error('工作流包含循环连接')
     if (!input[id]) throw new Error('输出节点不存在')
     if (modes[id] === 'muted') return
     if (modes[id] === 'bypass') throw new Error('输出节点不能透传，请使用停用')
     visiting.add(id)
-    const node = copy(input[id])
-    for (const [name, value] of Object.entries(node.inputs)) if (isLink(value, input)) node.inputs[name] = resolve(value)
-    result[id] = node; visiting.delete(id)
+    const node = input[id]
+    const inputs = includeNodes ? { ...node.inputs } : null
+    for (const [name, value] of Object.entries(node.inputs)) {
+      if (!isLink(value, input)) continue
+      const resolved = resolve(value)
+      if (inputs) inputs[name] = resolved
+    }
+    if (includeNodes) graph[id] = { ...node, inputs }
+    visited.add(id)
+    visiting.delete(id)
   }
+
   roots.forEach(id => trace(String(id)))
-  if (!Object.keys(result).length) throw new Error('请在运行页面启用至少一个输出模块')
-  return { graph: result, visible: new Set([...Object.keys(result), ...controls]) }
+  if (!visited.size) throw new Error('请在运行页面启用至少一个输出模块')
+  return { graph, visible: new Set([...visited, ...controls]) }
+}
+
+export function compileGraph(graph, fields, values = {}, runtime = {}, catalog = {}, canvas = {}, uploaded = {}) {
+  const input = materializeGraph(graph, fields, values, uploaded)
+  return traceGraph(input, runtime, catalog, canvas, (_id, node) => node.inputs.switch, true, indexOutputSlots(input))
+}
+
+export function projectGraph(graph, switchFields, values, runtime, catalog, canvas, outputSlots) {
+  return traceGraph(graph, runtime, catalog, canvas, (id, node) => {
+    const field = switchFields.get(id)
+    return field ? values[field.id] ?? field.default : node.inputs.switch
+  }, false, outputSlots).visible
 }
 export function runtimeOutputs(graph, catalog = {}, canvas = {}) {
   const saved = Object.entries(graph).filter(([, n]) => catalog[n.class_type]?.output_node || /^(SaveImage|SaveVideo|SaveAudio|VHS_VideoCombine)$/.test(n.class_type))

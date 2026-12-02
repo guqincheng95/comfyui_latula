@@ -26,15 +26,44 @@ export const removeTask = id => entry('tasks', 'readwrite', store => store.delet
 export const getThumb = id => entry('thumbs', 'readonly', store => store.get(id))
 export const saveThumb = (id, blob) => entry('thumbs', 'readwrite', store => store.put(blob, id))
 export const clearThumbs = () => entry('thumbs', 'readwrite', store => store.clear())
-export async function loadConfig() {
+const configKey = 'latula-config-v1'
+const workbenchKey = 'latula-workbench-v1'
+let configWrites = Promise.resolve()
+
+async function getConfigPart(nativeKey, recordKey) {
   if (Capacitor.isNativePlatform()) {
-    const item = await Preferences.get({ key: 'latula-config-v1' })
+    const item = await Preferences.get({ key: nativeKey })
     if (item.value) return JSON.parse(item.value)
   }
-  return (await entry('config', 'readonly', store => store.get('main'))) || {}
+  return entry('config', 'readonly', store => store.get(recordKey))
 }
-export async function saveConfig(config) {
-  const serialized = JSON.stringify(config)
-  if (Capacitor.isNativePlatform()) await Preferences.set({ key: 'latula-config-v1', value: serialized })
-  else await entry('config', 'readwrite', store => store.put(JSON.parse(serialized), 'main'))
+
+export async function loadConfig() {
+  const [base, workbench] = await Promise.all([
+    getConfigPart(configKey, 'main'),
+    getConfigPart(workbenchKey, 'workbench').catch(() => null),
+  ])
+  const config = base || {}
+  if (!workbench || workbench.revision !== (config.workbenchRevision || '')) return config
+  config.drafts = workbench.drafts
+  for (const workflow of config.workflows || []) {
+    const state = workbench.modules?.[workflow.id]
+    if (state && workflow.runtime) {
+      workflow.runtime = state.runtime
+      workflow.branchNames = state.branchNames
+    }
+  }
+  return config
 }
+
+function saveConfigPart(nativeKey, recordKey, value) {
+  const serialized = JSON.stringify(value)
+  const write = configWrites.then(() => Capacitor.isNativePlatform()
+    ? Preferences.set({ key: nativeKey, value: serialized })
+    : entry('config', 'readwrite', store => store.put(JSON.parse(serialized), recordKey)))
+  configWrites = write.catch(() => {})
+  return write
+}
+
+export const saveConfig = config => saveConfigPart(configKey, 'main', config)
+export const saveWorkbenchState = state => saveConfigPart(workbenchKey, 'workbench', state)

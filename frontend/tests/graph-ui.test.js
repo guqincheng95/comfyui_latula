@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { assembleGraphUI, compileGraph, materializeMedia, nodeCatalog, bypassLinks, parseCanvasMetadata } from '../src/lib/graph-ui.js'
+import { assembleGraphUI, compileGraph, projectGraph, indexOutputSlots, materializeMedia, nodeCatalog, bypassLinks, parseCanvasMetadata } from '../src/lib/graph-ui.js'
 import { defaults } from '../src/lib/workflow.js'
 const schema = {
  LoadImage:{input:{required:{image:['STRING']}},output:['IMAGE','MASK']},
@@ -87,4 +87,25 @@ test('optional masks do not assume coordinates of a transformed upstream origina
  const metadata={UnknownCrop:{input:{required:{image:['IMAGE']}},output:['IMAGE']},UnknownEdit:{input:{required:{image:['IMAGE']},optional:{mask:['MASK']}},output:['IMAGE']}}
  const ui=assembleGraphUI(graph,metadata),mask=ui.fields.find(f=>f.id==='3::mask')
  assert.equal(mask.virtualMask,true);assert.equal(mask.maskReference,undefined);assert.equal(mask.advanced,true);assert.match(mask.maskWarning,/中间处理/)
+})
+
+
+test('workbench visibility reads only switches, and compiling still applies the latest prompt', () => {
+ const graph = {
+  a: { class_type: 'PromptNode', inputs: { text: 'original' } },
+  b: { class_type: 'PromptNode', inputs: { text: 'alternate' } },
+  s: { class_type: 'ComfySwitchNode', inputs: { switch: false, on_false: ['a', 0], on_true: ['b', 0] } },
+  out: { class_type: 'SaveImage', inputs: { images: ['s', 0] } },
+ }
+ const prompt = { id: 'a::text', nodeId: 'a', name: 'text', default: 'original' }
+ const toggle = { id: 's::switch', nodeId: 's', name: 'switch', default: false }
+ const values = { [toggle.id]: false, get [prompt.id]() { throw new Error('editing text must not affect visible branches') } }
+ const switches = new Map([['s', toggle]])
+ const runtime = { outputs: ['out'], nodeModes: {} }
+ const slots = indexOutputSlots(graph)
+ assert.deepEqual(projectGraph(graph, switches, values, runtime, {}, {}, slots), new Set(['a', 'out', 's']))
+ values[toggle.id] = true
+ assert.deepEqual(projectGraph(graph, switches, values, runtime, {}, {}, slots), new Set(['b', 'out', 's']))
+ const compiled = compileGraph(graph, [prompt, toggle], { [prompt.id]: '最新提示词' }, runtime)
+ assert.equal(compiled.graph.a.inputs.text, '最新提示词')
 })

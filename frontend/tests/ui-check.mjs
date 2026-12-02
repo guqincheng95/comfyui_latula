@@ -95,8 +95,23 @@ await page.locator('.assembly-sign.equipped').waitFor()
 await page.getByRole('button',{name:'进入工作流',exact:true}).click()
 assert.equal(await page.locator('.module-item').count(),2)
 assert.ok(await page.getByRole('button',{name:'提交工作流',exact:true}).isDisabled(),'module selection belongs to workbench')
+const readSavedConfigPart=key=>page.evaluate(key=>new Promise((resolve,reject)=>{
+ const request=indexedDB.open('latula-v1')
+ request.onerror=()=>reject(request.error)
+ request.onsuccess=()=>{
+  const db=request.result,read=db.transaction('config').objectStore('config').get(key)
+  read.onsuccess=()=>{db.close();resolve(read.result)}
+  read.onerror=()=>{db.close();reject(read.error)}
+ }
+}),key)
+const baseConfigBeforeEdits=await readSavedConfigPart('main')
 await page.locator('[data-output-id="10"] > button').click()
-await page.getByLabel('正向提示词').fill('通用引擎：保留我的模块草稿')
+const promptField=page.getByLabel('正向提示词')
+await promptField.fill('通用引擎：保留我的模块草稿')
+await promptField.press('End')
+await promptField.press('x')
+await promptField.press('Backspace')
+assert.equal(await promptField.inputValue(),'通用引擎：保留我的模块草稿')
 await page.getByLabel('参考图片',{exact:true}).setInputFiles(path.join(root,'tests/fixtures/input.svg'))
 await page.getByLabel('批量添加参考图',{exact:true}).setInputFiles(path.join(root,'tests/fixtures/input.svg'))
 assert.equal(await page.locator('.reference-rack .media-drop.filled').count(),2)
@@ -105,6 +120,19 @@ await page.getByLabel('参考图片',{exact:true}).setInputFiles(path.join(root,
 await page.locator('[data-output-id="10"] > button').click()
 assert.equal(await page.getByLabel('正向提示词').inputValue(),'通用引擎：保留我的模块草稿')
 assert.equal(await page.locator('.reference-rack .media-drop.filled').count(),2,'switching modules retains both selected reference files')
+await page.waitForFunction(()=>new Promise(resolve=>{
+ const request=indexedDB.open('latula-v1')
+ request.onsuccess=()=>{
+  const db=request.result,read=db.transaction('config').objectStore('config').get('workbench')
+  read.onsuccess=()=>{
+   db.close()
+   const state=read.result
+   resolve(Object.values(state?.drafts||{}).some(d=>Object.values(d).includes('通用引擎：保留我的模块草稿'))
+     &&Object.values(state.modules).some(m=>m.runtime.outputs.join(',')==='10'))
+  }
+ }
+}))
+assert.deepEqual(await readSavedConfigPart('main'),baseConfigBeforeEdits,'prompt and module changes save only lightweight workbench state')
 await page.getByText('模块命名与旁路控制',{exact:true}).click()
 await page.locator('#module-name-10').fill('编辑与重绘')
 await page.getByLabel('节点 93运行状态',{exact:true}).selectOption('bypass')
@@ -165,6 +193,7 @@ assert.ok(!stored.includes('fixture-only-not-a-real-api-key'))
 await page.reload();await page.locator('.assembly-sign.equipped').waitFor();await page.getByRole('button',{name:'进入工作流',exact:true}).click()
 assert.equal(await page.getByLabel('RunningHub API Key',{exact:true}).inputValue(),'')
 assert.equal(await page.locator('[data-output-id="10"] > button').getAttribute('aria-pressed'),'true')
+assert.equal(await page.getByLabel('正向提示词').inputValue(),'通用引擎：保留我的模块草稿')
 assert.deepEqual(errors,[])
 console.log('PASS: ComfyUI upload/result/history, 360/390/430px layouts; universal unknown-node schema, in-workbench module switch retains drafts/files, real typed bypass, two reference images, sampler/model dropdowns, mask brush/undo/clear/invert PNG pixels, linked MASK upload, single create on double tap, snapshots and reload persistence. No paid generation.')
 // Hold the WebRTC answer while the initial HTTPS checks complete, then exercise actual P2P.
