@@ -1,8 +1,8 @@
 # 拉图远程连接 · 0.06 P2P 优先验证版
 
-> **Windows 连接助手（2026-12-02）：** [拉图连接助手 0.02 EXE](https://github.com/guqincheng95/comfyui_latula/releases/download/desktop-v0.02/Latula-Connector-Assistant-v0.02.exe) 已发布，内置 0.06 协议及依赖。服务器仍按本指南部署，生成匹配的 connector.json 与 phone-pairing.json，使用助手的「导入配对资料」，选择实际 ComfyUI 本地端口，启动连接即可，无需手动安装 Python 或 custom_nodes。既有插件迁移见 [Windows 助手指南](../desktop/README.md)；不得同时运行两套组件。下文的独立插件安装流程保留为兼容方式。
+> **Windows 连接助手（2026-12-02）：** [拉图连接助手 0.03 EXE](https://github.com/guqincheng95/comfyui_latula/releases/download/desktop-v0.03/Latula-Connector-Assistant-v0.03.exe) 已发布，内置 0.06 协议及依赖。服务器仍按本指南部署，生成匹配的 connector.json 与 phone-pairing.json，使用助手的「导入配对资料」，选择实际 ComfyUI 本地端口，启动连接即可，无需手动安装 Python 或 custom_nodes。既有插件迁移见 [Windows 助手指南](../desktop/README.md)；不得同时运行两套组件。下文的独立插件安装流程保留为兼容方式。
 
-> **0.06.2 模型卸载与缓存释放：** 安卓 0.06.2 可在工作台确认后请求 ComfyUI `/free`。远程使用请先下载同版本中继包，备份现有部署，再更新中继程序与其内附的 `comfyui_latula_connector` 包，并按现有方式重启中继服务。电脑更新为 Windows 助手 0.02，或更新 0.06.2 自定义节点插件。保留 `devices.json`、配对凭据、STUN 与 TLS 配置。释放操作会检查执行队列空闲。
+> **0.06.2 模型卸载与缓存释放：** 安卓 0.06.2 可在工作台确认后请求 ComfyUI `/free`。远程使用请先下载同版本中继包，备份现有部署，再更新中继程序与其内附的 `comfyui_latula_connector` 包，并按现有方式重启中继服务。电脑更新为 Windows 助手 0.02 或更新版，或更新 0.06.2 自定义节点插件。保留 `devices.json`、配对凭据、STUN 与 TLS 配置。释放操作会检查执行队列空闲。
 
 ## 架构与网络条件
 
