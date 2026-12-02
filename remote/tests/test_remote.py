@@ -131,7 +131,9 @@ class RemoteTests(unittest.IsolatedAsyncioTestCase):
         finally:await pc.close()
 
     def test_operation_boundaries(self):
-        for method,path in [('GET','/'),('GET','/userdata'),('POST','/interrupt'),('POST','/free'),('POST','/view'),('GET','/history/a/b')]:self.assertFalse(operation(method,path))
+        self.assertTrue(operation('POST','/free'))
+        self.assertFalse(operation('POST','/free','unexpected=1'))
+        for method,path in [('GET','/'),('GET','/userdata'),('POST','/interrupt'),('GET','/free'),('POST','/view'),('GET','/history/a/b')]:self.assertFalse(operation(method,path))
         self.assertFalse(operation('GET','/view','filename=a.png&subfolder=../other&type=output&task=task'))
         self.assertFalse(operation('GET','/view','filename=a.png&subfolder=&type=input&task=task'))
 
