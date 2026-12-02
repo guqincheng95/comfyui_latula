@@ -1,8 +1,8 @@
 # 拉图 · comfyui_latula
 
-版本 **0.06 P2P 优先验证版**（npm 版本 0.0.8，Android versionCode 310）。
+版本 **0.06.1 工作台流畅度测试版**（npm 版本 0.0.9，Android versionCode 311）。
 
-**[下载 Android APK](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.06/latula-v0.06-test.apk)** · [版本发布页 / Releases](https://github.com/guqincheng95/comfyui_latula/releases/tag/v0.06)
+**[下载 Android APK](https://github.com/guqincheng95/comfyui_latula/releases/download/v0.06.1/latula-v0.06.1-test.apk)** · [版本发布页 / Releases](https://github.com/guqincheng95/comfyui_latula/releases/tag/v0.06.1)
 
 手机安装请下载 `.apk` 文件；发布页中的 Source code 是源码压缩包。
 
