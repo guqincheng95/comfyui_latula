@@ -1,4 +1,4 @@
-export const DISPLAY_VERSION = '0.06.2'
+export const DISPLAY_VERSION = '0.06.3'
 export const TERMINAL = new Set(['SUCCEEDED', 'FAILED', 'CANCELED', 'INTERRUPTED'])
 export const STATUS = { UPLOADING: '上传中', SUBMITTING: '提交中', SUBMITTED: '已提交', PENDING: '排队中', RUNNING: '生成中', SUCCEEDED: '已完成', FAILED: '失败', CANCELED: '已取消', REVIEW: '提交状态待确认', INTERRUPTED: '上传已中断' }
 export const copy = value => JSON.parse(JSON.stringify(value))
@@ -105,7 +105,11 @@ export function assembleWorkflow(graph, objectInfo = null) {
       const options = kind === 'select' ? choices.map(String) : undefined
       const optionMissing = !!options && !options.includes(String(value))
       if (optionMissing) options.unshift(String(value))
-      fields.push({ id: nodeId + '::' + name, nodeId, name, label, nodeTitle: node._meta?.title || node.class_type, kind, default: value, valueType: typeof value, enabled, advanced: template || !(file || kind === 'textarea' || common.has(name)), min: opts.min, max: opts.max, step: opts.step || (type === 'INT' || Number.isInteger(value) ? 1 : 0.01), options, optionMissing, optionSource: resolutionFallback ? 'ComfyUI 内置分辨率选择器' : undefined })
+      const slider = kind === 'number' && (opts.display === 'slider' || opts.display === 'gradientslider')
+      const min = opts.min ?? (slider ? 0 : undefined), max = opts.max ?? (slider ? 2048 : undefined)
+      const step = Number.isFinite(opts.step) && opts.step > 0 ? opts.step
+        : type === 'INT' ? 1 : slider ? 0.5 : Number.isInteger(value) ? 1 : 0.01
+      fields.push({ id: nodeId + '::' + name, nodeId, name, label, nodeTitle: node._meta?.title || node.class_type, kind, default: value, valueType: typeof value, enabled, advanced: template || !(file || kind === 'textarea' || common.has(name)), min, max, step, slider: slider && Number.isFinite(min) && Number.isFinite(max) && max > min, options, optionMissing, optionSource: resolutionFallback ? 'ComfyUI 内置分辨率选择器' : undefined })
       count++
     }
     if (!count && !schema && !adapter && !/Save|Encode|Decode|Loader|Sampler|Latent|Conditioning|Model|ImageScale|Preview|showAnything|Comparer/.test(node.class_type)) warnings.push('节点 ' + (node._meta?.title || node.class_type) + ' 未发现可编辑的基础字段；特殊交互可能需要适配。')

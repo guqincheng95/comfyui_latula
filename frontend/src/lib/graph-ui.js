@@ -37,7 +37,7 @@ export function parseCanvasMetadata(raw) {
   const value = typeof raw === 'string' ? JSON.parse(raw) : raw
   const canvas = Array.isArray(value?.nodes) ? value : value?.workflow
   if (!Array.isArray(canvas?.nodes)) throw new Error('请选择普通 ComfyUI 画布 JSON（用于分组、端口和旁路信息）')
-  const nodes = Object.fromEntries(canvas.nodes.map(n => [String(n.id), { title: n.title, mode: n.mode || 0, pos: n.pos, size: n.size, inputs: n.inputs || [], outputs: n.outputs || [] }]))
+  const nodes = Object.fromEntries(canvas.nodes.map(n => [String(n.id), { title: n.title, type: n.type, mode: n.mode || 0, pos: n.pos, size: n.size, inputs: n.inputs || [], outputs: n.outputs || [] }]))
   const groups = (canvas.groups || []).map((g, index) => ({ id: String(index), title: g.title || '模块 ' + (index + 1), nodes: Object.entries(nodes).filter(([, n]) => {
     const [x, y, w, h] = g.bounding || []
     return n.pos && n.pos[0] >= x && n.pos[1] >= y && n.pos[0] <= x + w && n.pos[1] <= y + h
@@ -201,7 +201,7 @@ export function assembleGraphUI(graph, server = {}, previous = [], canvas = {}) 
   }
   result.fields = result.fields.map(field => {
     const saved = old.get(field.id)
-    return saved ? { ...field, label: saved.label, enabled: saved.enabled ?? field.enabled, advanced: saved.advanced, kind: saved.customKind ? saved.kind : field.kind, customKind: saved.customKind, customLabel: saved.customLabel, customAdvanced: saved.customAdvanced } : field
+    return saved ? { ...field, label: saved.customLabel ? saved.label : field.label, enabled: saved.enabled ?? field.enabled, advanced: saved.advanced, kind: saved.customKind ? saved.kind : field.kind, customKind: saved.customKind, customLabel: saved.customLabel, customAdvanced: saved.customAdvanced } : field
   })
   return { ...result, catalog }
 }
