@@ -33,17 +33,7 @@ export function nodeCatalog(graph, server = {}) {
   }
   return result
 }
-export function parseCanvasMetadata(raw) {
-  const value = typeof raw === 'string' ? JSON.parse(raw) : raw
-  const canvas = Array.isArray(value?.nodes) ? value : value?.workflow
-  if (!Array.isArray(canvas?.nodes)) throw new Error('请选择普通 ComfyUI 画布 JSON（用于分组、端口和旁路信息）')
-  const nodes = Object.fromEntries(canvas.nodes.map(n => [String(n.id), { title: n.title, type: n.type, mode: n.mode || 0, pos: n.pos, size: n.size, inputs: n.inputs || [], outputs: n.outputs || [] }]))
-  const groups = (canvas.groups || []).map((g, index) => ({ id: String(index), title: g.title || '模块 ' + (index + 1), nodes: Object.entries(nodes).filter(([, n]) => {
-    const [x, y, w, h] = g.bounding || []
-    return n.pos && n.pos[0] >= x && n.pos[1] >= y && n.pos[0] <= x + w && n.pos[1] <= y + h
-  }).map(([id]) => id) }))
-  return { nodes, groups }
-}
+export { parseCanvasMetadata } from './workflow-canvas.js'
 export function bypassLinks(graph, id, catalog = {}, canvas = {}, outputSlots) {
   const node = graph[id], schema = catalog[node?.class_type], definition = defs(schema)
   if (!node) throw new Error('节点不存在')
