@@ -52,6 +52,8 @@ export async function loadConfig() {
     const state = matchingWorkbench ? workbench.modules?.[workflow.id] : null
     if (workflow.runtime && state?.runtime) workflow.runtime = state.runtime
     if (state?.branchNames) workflow.branchNames = state.branchNames
+    if (state?.nodePlacement) workflow.nodePlacement = state.nodePlacement
+    if (state?.canvasPositions) workflow.canvasPositions = state.canvasPositions
     if (Array.isArray(promptOrders?.[workflow.id])) workflow.promptOrder = promptOrders[workflow.id]
   }
   return config

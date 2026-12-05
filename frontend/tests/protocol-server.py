@@ -15,7 +15,7 @@ def object_info(graph):
     info={node['class_type']:{'input':{'required':{}},'output':[]} for node in graph.values()}
     info['LoadImage']={'input':{'required':{'image':['STRING',{'image_upload':True}]}},'output':['IMAGE','MASK']}
     info['LoadImageMask']={'input':{'required':{'image':['STRING',{'image_upload':True}],'channel':[['alpha','red','green','blue']]}},'output':['MASK']}
-    info['KSampler']={'input':{'required':{'seed':['INT',{'min':0,'max':4294967295}],'steps':['INT',{'min':1,'max':100}],'sampler_name':[['euler','dpmpp_2m']],'scheduler':[['normal','karras']]}},'output':['LATENT']}
+    info['KSampler']={'input':{'required':{'seed':['INT',{'min':0,'max':4294967295}],'steps':['INT',{'min':1,'max':100}],'denoise':['FLOAT',{'display':'slider','min':0,'max':1,'step':0.05}],'sampler_name':[['euler','dpmpp_2m']],'scheduler':[['normal','karras']]}},'output':['LATENT']}
     info['CheckpointLoaderSimple']={'input':{'required':{'ckpt_name':[['protocol-test-only.safetensors','fixture-alternative.safetensors']]}},'output':['MODEL','CLIP','VAE']}
     info['LatulaFixtureLora']={'input':{'required':{'model':['MODEL'],'strength':['FLOAT',{'min':0,'max':2}]}},'output':['MODEL']}
     info['LatulaFixtureReference']={'input':{'required':{'image1':['IMAGE']},'optional':{'image2':['IMAGE'],'image3':['IMAGE']}},'output':['IMAGE']}

@@ -123,7 +123,7 @@ function upload(url, form, progress, headers = {}) {
     xhr.send(form)
   })
 }
-export async function submitTask(workflow, values, files, update) {
+export async function submitTask(workflow, values, files, update, clientId) {
   if (workflow.provider === 'runninghub') return submitRunningHub(workflow, values, files, update)
   if (workflow.provider === 'runway') return submitRunway(workflow, values, files, update)
   const uploaded = {}, finalValues = copy(values)
@@ -147,7 +147,7 @@ export async function submitTask(workflow, values, files, update) {
   }
   const graph = workflow.runtime ? compileGraph(materializeMedia(workflow.graph, workflow.fields, finalValues, uploaded), workflow.fields, finalValues, workflow.runtime, nodeCatalog(workflow.graph, workflow.objectInfo), workflow.canvas, uploaded).graph : materializeGraph(workflow.graph, workflow.fields, finalValues, uploaded)
   update({ status: 'SUBMITTING', detail: '正在提交工作流，请勿重复提交', progress: null })
-  const result = await comfyRequest(workflow,'/prompt',postJSON({ prompt: graph, client_id: uid() }),120000)
+  const result = await comfyRequest(workflow,'/prompt',postJSON({ prompt: graph, client_id: clientId || uid() }),120000)
   if (!result.prompt_id || result.error) throw new Error(result.error?.message || '工作流未被接受：' + JSON.stringify(result.node_errors || result))
   return { remoteId: result.prompt_id, values: { ...finalValues, ...uploaded }, detail: 'ComfyUI 已接收任务' }
 }

@@ -1,6 +1,7 @@
 <script setup>
 defineProps({ name: { type: String, default: 'book' }, size: { type: [Number, String], default: 24 } })
 const paths = {
+  canvas: 'M3 3h7v6H3zM14 15h7v6h-7zM14 3h7v6h-7zM10 6h4m3 3v6M6 9v9h8',
   gear: 'M10 2h4l1 3 3 1 3-1 2 4-2 2v3l2 2-2 4-3-1-3 1-1 3h-4l-1-3-3-1-3 1-2-4 2-2v-3l-2-2 2-4 3 1 3-1 1-3M12 9a4 4 0 1 0 0 8 4 4 0 0 0 0-8',
   book: 'M3 4h7l2 2 2-2h7v16h-7l-2 2-2-2H3V4m9 2v16M6 8h3M6 11h3m6-3h3m-3 3h3',
   scroll: 'M6 3h14v4H8v11H4V6a3 3 0 0 1 2-3m2 15h12v3H7a3 3 0 0 1-3-3m7-8h6m-6 3h6',

@@ -101,14 +101,14 @@ try:
     wait_text('ComfyUI 服务地址')
     field('ComfyUI 服务地址', 'http://10.0.2.2:5173/mock')
     graph = json.loads((ROOT / 'frontend/tests/fixtures/basic-api.json').read_text())
-    js("(()=>{const input=document.querySelector('input[aria-label=\"导入 API 工作流文件\"]');const d=new DataTransfer();d.items.add(new File([JSON.stringify(" + json.dumps(graph, ensure_ascii=False) + ")],'native-test.json',{type:'application/json'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()")
+    js("(()=>{const input=document.querySelector('input[aria-label=\"导入工作流文件\"]');const d=new DataTransfer();d.items.add(new File([JSON.stringify(" + json.dumps(graph, ensure_ascii=False) + ")],'native-test.json',{type:'application/json'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()")
     wait_text('素材输入')
     click('测试连接 · 完善自动装配')
     wait_text('节点字段已更新')
     field('工作流名称', 'Android 安装验证')
     click('保存并装配')
     wait_text('进入工作流')
-    click('进入工作流')
+    click('进入工作流');click('进入模块化')
     wait_text('参考图片')
     field('正向提示词', 'Android 原生网络协议验证')
     js("(()=>{const input=document.querySelector('input[type=file][aria-label=\"参考图片\"]');const d=new DataTransfer();d.items.add(new File(['<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><rect width=\"64\" height=\"64\" fill=\"gold\"/></svg>'],'native-reference.svg',{type:'image/svg+xml'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()")
@@ -166,7 +166,7 @@ try:
         if js("!document.querySelector('button.wood-button.wide[disabled]')"):break
         time.sleep(0.25)
     field('工作流名称','RunningHub 安装验证')
-    click('保存并装配');wait_text('进入工作流');click('进入工作流');wait_text('运行模块')
+    click('保存并装配');wait_text('进入工作流');click('进入工作流');click('进入模块化');wait_text('运行模块')
     js("document.querySelector('[data-output-id=\"10\"] > button').click()")
     wait_text('正向提示词')
     field('正向提示词','RunningHub Android 通用装配验证')
@@ -174,7 +174,7 @@ try:
         js("""(async()=>{const input=document.querySelector('input[type=file][aria-label=' + JSON.stringify(%s) + ']');const canvas=document.createElement('canvas');canvas.width=canvas.height=64;const c=canvas.getContext('2d');c.fillStyle='#d4a45f';c.fillRect(0,0,64,64);const blob=await new Promise(r=>canvas.toBlob(r,'image/png'));const d=new DataTransfer();d.items.add(new File([blob],%s,{type:'image/png'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()""" % (json.dumps(label),json.dumps(name)))
     choose_image('参考图片','reference.png');choose_image('批量添加参考图','reference-2.png')
     js("document.querySelector('[data-output-id=\"91\"] > button').click()")
-    wait_text('当前功能沿用工作流内置提示');choose_image('参考图片','inactive.png')
+    wait_text('当前没有常用提示词节点。');choose_image('参考图片','inactive.png')
     js("document.querySelector('[data-output-id=\"10\"] > button').click()")
     wait_text('正向提示词')
     assert js("document.querySelector('textarea').value")=='RunningHub Android 通用装配验证'
@@ -223,7 +223,7 @@ try:
     adb('forward','--remove','tcp:9222')
     adb('shell','am','force-stop',APP)
     adb('shell','am','start','-W','-n',APP+'/.MainActivity')
-    attach();wait_text('RunningHub 安装验证');click('进入工作流');wait_text('提交工作流')
+    attach();wait_text('RunningHub 安装验证');click('进入工作流');click('进入模块化');wait_text('提交工作流')
     assert js("document.getElementById('workbench-key').value==='fixture-only-not-a-real-api-key'") is True
     assert len(json.load(urllib.request.urlopen('http://127.0.0.1:5173/test-runninghub')))==1,'Restart must not resubmit'
     screenshot('09-key-restored')
@@ -234,9 +234,9 @@ try:
     pair_address='https://relay.example.invalid/latula/v1/devices/fixture-device'
     pair_token='fixture-mobile-'+'x'*32
     field('手机配对 JSON',json.dumps({'address':pair_address,'token':pair_token}))
-    js("(()=>{const input=document.querySelector('input[aria-label=\"导入 API 工作流文件\"]');const d=new DataTransfer();d.items.add(new File([JSON.stringify(" + json.dumps(graph,ensure_ascii=False) + ")],'remote-test.json',{type:'application/json'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()")
+    js("(()=>{const input=document.querySelector('input[aria-label=\"导入工作流文件\"]');const d=new DataTransfer();d.items.add(new File([JSON.stringify(" + json.dumps(graph,ensure_ascii=False) + ")],'remote-test.json',{type:'application/json'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()")
     wait_text('素材输入');click('测试连接 · 完善自动装配');wait_text('节点字段已更新')
-    field('工作流名称','拉图远程安装验证');click('保存并装配');wait_text('进入工作流');click('进入工作流');wait_text('正向提示词')
+    field('工作流名称','拉图远程安装验证');click('保存并装配');wait_text('进入工作流');click('进入工作流');click('进入模块化');wait_text('正向提示词')
     print('Android remote route:',js("document.querySelector('.intro p')?.textContent"),flush=True)
     field('正向提示词','远程通道原生测试');choose_image('参考图片','remote.png')
     click('提交工作流');wait_text('已完成');click('查看任务');wait_text('使用相同参数')
