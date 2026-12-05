@@ -4,10 +4,10 @@ import { Capacitor } from '@capacitor/core'
 import { App as NativeApp } from '@capacitor/app'
 import { Haptics, ImpactStyle } from '@capacitor/haptics'
 import GameIcon from './components/GameIcon.vue'
-import ModuleFields from './components/ModuleFields.vue'
+import WorkbenchNode from './components/WorkbenchNode.vue'
 import WorkbenchModule from './components/WorkbenchModule.vue'
 import AdvancedModules from './components/AdvancedModules.vue'
-import { buildUIModules, orderedPromptFields } from './lib/ui-modules'
+import { buildUIModules, buildWorkbenchSections, orderedPromptFields } from './lib/ui-modules'
 import MaskEditor from './components/MaskEditor.vue'
 import TaskThumb from './components/TaskThumb.vue'
 import RemotePreview from './components/RemotePreview.vue'
@@ -30,6 +30,7 @@ const selectedTaskId = ref(''), filter = ref('all'), favoriteOnly = ref(false), 
 const downloadKey = ref(''), downloadProgress = ref(null), outputErrors = reactive({})
 const exitOpen = ref(false), confirmRemove = ref(null), confirmRelease = ref(false), releasing = ref(false)
 const promptOrdering = ref(false), advancedOpen = ref(false)
+const commonHeading = ref(null), advancedPanel = ref(null)
 const reload = () => window.location.reload()
 const characterMode = ref('image')
 const apiKeyInput = ref(''), keySaved = ref(false)
@@ -58,14 +59,23 @@ const projection = computed(() => {
 const visibleFields = computed(() => (active.value?.fields || []).filter(f => f.enabled !== false && (!active.value?.runtime || (projection.value.visible.has(f.nodeId) && active.value.runtime.nodeModes?.[f.nodeId] !== 'bypass'))))
 const activeCount = computed(() => tasks.value.filter(task => task.remoteId && !TERMINAL.has(task.status)).length)
 const latestTask = computed(() => tasks.value.find(task => task.workflow.id === active.value?.id && (!active.value?.runtime || JSON.stringify([...(task.workflow.runtime?.outputs || [])].sort()) === JSON.stringify([...active.value.runtime.outputs].sort()))))
+const allUIModules = computed(() => buildUIModules(active.value?.graph,
+  (active.value?.fields || []).filter(field => field.enabled !== false), catalog.value))
+const automaticSections = computed(() => {
+  const sections = {}
+  for (const name of ['inputs', 'prompts', 'sampling']) {
+    for (const field of allUIModules.value[name]) sections[field.mediaGroup || field.nodeId || field.id] ||= name
+  }
+  return sections
+})
 const uiModules = computed(() => {
   const fields = visibleFields.value.map(field => active.value?.provider === 'runway' && field.id === 'character' ? { ...field, kind: characterMode.value } : field)
   const sections = buildUIModules(active.value?.graph, fields, catalog.value)
   return { ...sections, prompts: orderedPromptFields(sections.prompts, active.value?.promptOrder) }
 })
-const advancedGroups = computed(() => {
-  const workflow = active.value, groups = new Map(uiModules.value.advanced.map(group => [group.id, group]))
-  if (!advancedOpen.value || !workflow?.runtime || !workflow.graph) return [...groups.values()]
+const nodeControls = computed(() => {
+  const workflow = active.value, controls = new Map()
+  if (!workflow?.runtime || !workflow.graph) return controls
   const graph = workflow.graph
   const outputs = new Set(modules.value.map(module => module.id))
   const controlled = new Set(Object.keys(workflow.runtime.nodeModes || {}).filter(id => workflow.runtime.nodeModes[id] !== 'enabled'))
@@ -74,16 +84,37 @@ const advancedGroups = computed(() => {
     for (const id of selected) controlled.add(id)
   } catch {}
   for (const id of controlled) {
-    const node = graph[id]
-    if (!node || outputs.has(id)) continue
-    const group = groups.get(id) || { id, title: node._meta?.title || node.class_type, fields: [] }
+    if (!graph[id] || outputs.has(id)) continue
+    const placement = workflow.nodePlacement?.[id]
+    if (!advancedOpen.value && placement !== 'common' && (placement === 'advanced' || !automaticSections.value[id])) continue
     let canBypass = true
     try { bypassLinks(graph, id, catalog.value, workflow.canvas, outputSlots.value) } catch { canBypass = false }
-    const mode = workflow.runtime.nodeModes[id] || 'enabled'
-    groups.set(id, { ...group, control: { mode, canBypass } })
+    controls.set(id, { mode: workflow.runtime.nodeModes[id] || 'enabled', canBypass })
   }
-  return [...groups.values()]
+  return controls
 })
+const workbenchSections = computed(() => buildWorkbenchSections(
+  uiModules.value, active.value?.graph, active.value?.canvas, active.value?.nodePlacement, nodeControls.value, automaticSections.value,
+))
+const commonPrompts = computed(() => workbenchSections.value.prompts.flatMap(group => group.fields)
+  .filter(field => field.kind === 'textarea'))
+function scrollToSettings(advanced) {
+  if (advanced) {
+    advancedOpen.value = true
+    nextTick(() => advancedPanel.value?.$el.scrollIntoView({ block: 'start' }))
+  } else {
+    commonHeading.value?.scrollIntoView({ block: 'start' })
+  }
+}
+function moveNode(id, placement) {
+  const workflow = active.value
+  if (!workflow || busy.value || releasing.value) return
+  workflow.nodePlacement = { ...workflow.nodePlacement, [id]: placement }
+  deferredSave()
+  flushWorkbench()
+  tap()
+  notify(placement === 'common' ? '节点已提到常用区' : '节点已收进高级设置')
+}
 function setNodeMode(id, mode) {
   if (busy.value || releasing.value || !active.value?.runtime) return
   active.value.runtime.nodeModes[id] = mode
@@ -91,21 +122,31 @@ function setNodeMode(id, mode) {
 }
 function movePrompt(id, offset) {
   const workflow = active.value
-  const visible = uiModules.value.prompts.map(field => field.id)
+  const visible = commonPrompts.value.map(field => field.id)
   const index = visible.indexOf(id), neighbor = visible[index + offset]
   if (busy.value || !workflow || index < 0 || !neighbor) return
-  const all = buildUIModules(workflow.graph, workflow.fields.filter(field => field.enabled !== false), catalog.value).prompts
-  const order = orderedPromptFields(all, workflow.promptOrder).map(field => field.id)
-  const first = order.indexOf(id), second = order.indexOf(neighbor)
+  const ordered = orderedPromptFields(allUIModules.value.prompts, workflow.promptOrder)
+  const first = ordered.findIndex(field => field.id === id)
+  const second = ordered.findIndex(field => field.id === neighbor)
   if (first < 0 || second < 0) return
-  order[first] = neighbor
-  order[second] = id
-  workflow.promptOrder = order
+  const nodeKey = field => field.nodeId || field.id
+  const firstNode = nodeKey(ordered[first]), secondNode = nodeKey(ordered[second])
+  if (firstNode === secondNode) {
+    [ordered[first], ordered[second]] = [ordered[second], ordered[first]]
+  } else {
+    const pair = offset > 0 ? [secondNode, firstNode] : [firstNode, secondNode]
+    const swapped = pair.flatMap(node => ordered.filter(field => nodeKey(field) === node))
+    let next = 0
+    for (let i = 0; i < ordered.length; i++) {
+      if (pair.includes(nodeKey(ordered[i]))) ordered[i] = swapped[next++]
+    }
+  }
+  workflow.promptOrder = ordered.map(field => field.id)
   const orders = Object.fromEntries(config.workflows.filter(item => item.promptOrder)
     .map(item => [item.id, item.promptOrder]))
   reportSave(savePromptOrders(orders))
 }
-const operations = [{id:'inputs',title:'图片输入',icon:'image',hint:'原图、多图参考与遮罩',empty:'当前功能无需上传图片。'}, {id:'prompts',title:'提示词输入',icon:'scroll',hint:'描述你想要的画面',empty:'当前功能沿用工作流内置提示。'}, {id:'sampling',title:'采样设置',icon:'gear',hint:'控制随机性、步数与画面生成',empty:'当前功能沿用工作流内置采样。'}]
+const operations = [{id:'inputs',title:'图片输入',icon:'image',hint:'原图、多图参考与遮罩',empty:'当前没有常用图片节点。'}, {id:'prompts',title:'提示词输入',icon:'scroll',hint:'描述你想要的画面',empty:'当前没有常用提示词节点。'}, {id:'sampling',title:'采样设置',icon:'gear',hint:'控制随机性、步数与画面生成',empty:'当前没有常用采样节点。'}, {id:'custom',title:'常用节点',icon:'gear',hint:'从高级设置提取的节点'}]
 const selectedTask = computed(() => tasks.value.find(task => task.id === selectedTaskId.value))
 const pageTitle = computed(() => ({ assemble: '装配工作流', workbench: active.value?.name || '工作流工坊', history: selectedTask.value ? '作品详情' : '历史图鉴', settings: '旅途设置', about: '关于拉图', updates: '更新手札' })[page.value])
 const filteredTasks = computed(() => tasks.value.filter(task => {
@@ -142,8 +183,8 @@ function flushWorkbench() {
   if (saveTimer === undefined) return
   clearTimeout(saveTimer)
   saveTimer = undefined
-  const modules = Object.fromEntries(config.workflows.filter(workflow => workflow.runtime)
-    .map(workflow => [workflow.id, { runtime: workflow.runtime, branchNames: workflow.branchNames }]))
+  const modules = Object.fromEntries(config.workflows.filter(workflow => workflow.runtime || workflow.nodePlacement)
+    .map(workflow => [workflow.id, { runtime: workflow.runtime, branchNames: workflow.branchNames, nodePlacement: workflow.nodePlacement }]))
   return reportSave(saveWorkbenchState({ revision: config.workbenchRevision || '', drafts: config.drafts, modules }))
 }
 function deferredSave() {
@@ -218,6 +259,10 @@ function normalizeWorkflow(workflow) {
 function installGraph(workflow, graph) {
   const old = workflow.graph
   if (old && workflow.runtime) workflow.runtime.nodeModes = Object.fromEntries(Object.entries(workflow.runtime.nodeModes || {}).filter(([id]) => old[id]?.class_type === graph[id]?.class_type))
+  if (old && workflow.nodePlacement) {
+    workflow.nodePlacement = Object.fromEntries(Object.entries(workflow.nodePlacement)
+      .filter(([id]) => graph[id] && old[id]?.class_type === graph[id].class_type))
+  }
   workflow.graph = graph
   rebuild(workflow)
   workflow.connection = 'unchecked'
@@ -557,7 +602,7 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); flushWorkbench(); clearTimeout(
               <div class="section-heading"><h2>{{ draft.provider === 'runway' ? 'Runway 配置' : '工作流装配台' }}</h2><button class="text-button" @click="draft = null">返回列表</button></div>
               <div class="field-group"><label for="workflow-name">工作流名称</label><input id="workflow-name" v-model="draft.name" maxlength="60" /></div>
               <div v-if="draft.provider==='comfy'" class="field-group"><label for="connection-mode">连接方式</label><select id="connection-mode" :value="draft.remote?'remote':'direct'" :disabled="testing" @change="switchConnection(draft,$event.target.value==='remote')"><option value="direct">直接访问 · 局域网 / 云端</option><option value="remote">拉图远程电脑</option></select></div><div v-if="draft.provider !== 'runninghub' && !draft.remote" class="field-group"><label for="workflow-address">{{ draft.provider === 'comfy' ? 'ComfyUI 服务地址' : 'Runway 后端地址' }}</label><input id="workflow-address" v-model="draft.address" placeholder="例如 http://192.168.1.8:8188" inputmode="url" /><small>填写电脑局域网 IP 或云端域名。手机里的 127.0.0.1 指手机自身；电脑通常需开启局域网监听。</small></div>
-              <section v-if="draft.remote" class="branch-picker"><h3>拉图远程配对</h3><p class="muted">电脑端安装拉图连接组件，手机优先建立 P2P；直连失败自动使用 HTTPS 中继。手机无需 VPN。</p><div class="field-group"><label for="remote-pair">手机配对 JSON</label><input id="remote-pair" :disabled="testing" type="password" v-model="pairingInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴 phone-pairing.json 的完整内容"/><small>凭据保存在本机加密存储，不写入任务和工作流。</small></div><p v-if="draft.address" class="muted">已配置：{{ draft.address }}</p><button v-if="draft.address" class="text-button" @click="unpairRemote(draft)">清除本机配对</button><p class="muted">P2P 上传目标 500 MiB、原文件下载目标 2 GiB；中继仍限 30/32 MiB。实际容量受电脑端配置和存储影响；无公网中继地址时无法异地访问。</p></section>
+              <section v-if="draft.remote" class="branch-picker"><h3>拉图远程配对</h3><p class="muted">电脑端安装拉图连接组件，手机优先建立 P2P；直连失败自动使用 HTTPS 中继。手机无需 VPN。</p><div class="field-group"><label for="remote-pair">手机配对 JSON</label><input id="remote-pair" :disabled="testing" type="password" v-model="pairingInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴 phone-pairing.json 的完整内容"/><small>凭据保存在本机加密存储，不写入任务和工作流。</small></div><p v-if="draft.address" class="muted pairing-address">已配置：{{ draft.address }}</p><button v-if="draft.address" class="text-button" @click="unpairRemote(draft)">清除本机配对</button><p class="muted">P2P 上传目标 500 MiB、原文件下载目标 2 GiB；中继仍限 30/32 MiB。实际容量受电脑端配置和存储影响；无公网中继地址时无法异地访问。</p></section>
               <template v-if="draft.provider === 'runninghub'">
                 <p class="muted">RunningHub · 官方平台 API。保留完整工作流，在运行页控制执行路径。</p>
                 <div class="field-group"><label for="runninghub-workflow">工作流链接或 ID</label><input id="runninghub-workflow" v-model="draft.workflowId" inputmode="url" placeholder="https://www.runninghub.cn/workflow/数字ID" /><small>支持完整网页链接，自动去除来源参数。接口域名固定为 www.runninghub.cn。</small></div>
@@ -577,7 +622,7 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); flushWorkbench(); clearTimeout(
 
           <template v-else-if="page === 'workbench'">
             <template v-if="active">
-              <section class="intro"><GameIcon name="book" :size="35" /><div><h2>{{ active.name }}</h2><p>{{ providerName(active) }} · {{ active.remote ? remoteRoute(active.address) : "一份工作流，自由切换执行模块" }}</p></div><button class="icon-button" aria-label="编辑当前工作流" @click="edit(active); page = 'assemble'"><GameIcon name="gear" /></button></section>
+              <section class="intro"><GameIcon name="book" :size="35" /><div><h2>{{ active.name }}</h2><p>{{ providerName(active) }} · {{ active.remote ? remoteRoute(active.address) : "一份工作流，自由切换执行模块" }}</p></div><button class="icon-button" aria-label="编辑当前工作流" @click="edit(active); advancedOpen = false; page = 'assemble'"><GameIcon name="gear" /></button></section>
               <section v-if="active.runtime" class="parchment runtime-panel"><div class="section-heading"><div><h3>运行模块</h3><small>点击道具切换功能；勾选可组合输出。切换保留参数和已选素材。</small></div><GameIcon name="gear" /></div>
                 <div class="module-rack"><article v-for="module in modules" :key="module.id" :data-output-id="module.id" class="module-item" :class="{selected:active.runtime.outputs.includes(module.id)}"><button :disabled="busy" :aria-label="'切换模块 ' + (active.branchNames[module.id] || module.label)" :aria-pressed="active.runtime.outputs.includes(module.id)" @click="activateModule(module.id)"><span class="module-prop"><GameIcon name="book" :size="32" /></span><strong>{{ active.branchNames[module.id] || module.label }}</strong><small>{{ active.runtime.outputs.includes(module.id) ? '已启用' : '已停用' }}</small></button><label class="check-label"><input type="checkbox" :aria-label="'启用输出 ' + module.id" :checked="active.runtime.outputs.includes(module.id)" :disabled="busy" @change="toggleModule(module.id,$event.target.checked)" />参与运行</label></article></div>
                 <details><summary>模块命名</summary><div v-for="module in modules" :key="'name-'+module.id" class="field-group"><label :for="'module-name-'+module.id">{{ module.label }}</label><input :id="'module-name-'+module.id" v-model="active.branchNames[module.id]" :disabled="busy" placeholder="模块显示名称" @change="deferredSave" /></div></details>
@@ -585,23 +630,32 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); flushWorkbench(); clearTimeout(
                 <button class="text-button" :disabled="syncing || busy" @click="syncDefinitions()">{{ syncing ? '正在同步…' : '同步控件选项' }}</button>
               </section>
               <section v-if="active.provider === 'runninghub'" class="parchment"><div class="field-group"><label for="workbench-key">RunningHub API Key</label><input id="workbench-key" type="password" v-model="apiKeyInput" autocomplete="off" autocapitalize="off" spellcheck="false" @input="keySaved = false" placeholder="填写你自己的 API Key" /><small>{{ keySaved ? '本机密钥已就绪' : '提交前请填写密钥' }} · 工作流 {{ active.workflowId }}</small><button class="text-button" @click="saveKeyButton">保存密钥</button></div><p class="muted">提交将使用 RunningHub 账户额度。按当前启用/旁路状态提交执行图；网络异常不会自动重新提交。</p></section>
-              <p class="workbench-note muted">只显示当前功能的关键操作，其余参数在高级设置中按节点查看。</p>
+              <div ref="commonHeading" class="workbench-section-heading">
+                <h2>常用设置</h2><button type="button" class="text-button" @click="scrollToSettings(true)">前往高级设置</button>
+              </div>
               <div v-if="active.provider === 'runway' && active.characterVideo" class="field-group"><label for="character-mode">角色素材类型</label><select id="character-mode" v-model="characterMode" :disabled="busy" @change="files.character = null"><option value="image">图片</option><option value="video">视频（只迁移表情）</option></select></div>
-              <WorkbenchModule v-for="operation in operations" :key="operation.id" :title="operation.title" :icon="operation.icon" :hint="operation.hint" :role-name="operation.id">
-                <template v-if="operation.id === 'prompts' && uiModules.prompts.length > 1" #action>
-                  <button class="wood-button small" :aria-pressed="promptOrdering" :disabled="busy" @click="promptOrdering = !promptOrdering">{{ promptOrdering ? '完成排序' : '调整顺序' }}</button>
-                </template>
-                <ModuleFields :fields="uiModules[operation.id]" :values="values" :files="files" :disabled="busy" @file="chooseFile" @value="setValue" @mask="openMask" @clear-mask="clearMask" @notice="notify">
-                  <template v-if="operation.id === 'prompts' && promptOrdering" #actions="{field}">
-                    <div class="prompt-sort-controls">
-                      <button class="icon-button" type="button" :aria-label="'上移 ' + field.label" :disabled="busy || uiModules.prompts[0]?.id === field.id" @click="movePrompt(field.id, -1)">↑</button>
-                      <button class="icon-button" type="button" :aria-label="'下移 ' + field.label" :disabled="busy || uiModules.prompts.at(-1)?.id === field.id" @click="movePrompt(field.id, 1)">↓</button>
-                    </div>
+              <template v-for="operation in operations" :key="operation.id">
+                <WorkbenchModule v-if="operation.id !== 'custom' || workbenchSections.custom.length"
+                  :key="active.id" :title="operation.title" :icon="operation.icon" :hint="operation.hint" :role-name="operation.id">
+                  <template v-if="operation.id === 'prompts' && commonPrompts.length > 1" #action>
+                    <button class="wood-button small" :aria-pressed="promptOrdering" :disabled="busy" @click="promptOrdering = !promptOrdering">{{ promptOrdering ? '完成排序' : '调整顺序' }}</button>
                   </template>
-                </ModuleFields>
-                <p v-if="!uiModules[operation.id].length" class="module-empty muted">{{ operation.empty }}</p>
-              </WorkbenchModule>
-              <AdvancedModules v-if="uiModules.advanced.length || active.runtime" :key="active.id" :groups="advancedGroups" :values="values" :files="files" :disabled="busy || releasing" @file="chooseFile" @value="setValue" @mask="openMask" @clear-mask="clearMask" @notice="notify" @open="advancedOpen = $event" @mode="setNodeMode" />
+                  <WorkbenchNode v-for="group in workbenchSections[operation.id]" :key="group.id" :group="group"
+                    :values="values" :files="files" :disabled="busy || releasing" @file="chooseFile" @value="setValue"
+                    @mask="openMask" @clear-mask="clearMask" @notice="notify" @mode="setNodeMode" @move="moveNode">
+                    <template v-if="operation.id === 'prompts' && promptOrdering" #actions="{field}">
+                      <div v-if="field.kind === 'textarea'" class="prompt-sort-controls">
+                        <button class="icon-button" type="button" :aria-label="'上移 ' + field.label" :disabled="busy || commonPrompts[0]?.id === field.id" @click="movePrompt(field.id, -1)">↑</button>
+                        <button class="icon-button" type="button" :aria-label="'下移 ' + field.label" :disabled="busy || commonPrompts.at(-1)?.id === field.id" @click="movePrompt(field.id, 1)">↓</button>
+                      </div>
+                    </template>
+                  </WorkbenchNode>
+                  <p v-if="!workbenchSections[operation.id].length" class="module-empty muted">{{ operation.empty }}</p>
+                </WorkbenchModule>
+              </template>
+              <AdvancedModules ref="advancedPanel" :key="active.id" :open="advancedOpen" :groups="workbenchSections.advanced" :values="values" :files="files"
+                :disabled="busy || releasing" @file="chooseFile" @value="setValue" @mask="openMask" @clear-mask="clearMask"
+                @notice="notify" @mode="setNodeMode" @move="moveNode" @open="advancedOpen = $event" @back="scrollToSettings(false)" />
               <button v-if="active.provider === 'comfy'" class="wood-button small resource-action" :disabled="busy || releasing" @click="confirmRelease = true">{{ releasing ? '正在请求释放…' : '卸载模型与释放缓存' }}</button>
               <button class="gold-button wide submit-button" :disabled="busy || releasing || !!projection.error" @click="generate"><GameIcon name="play" />{{ busy ? '正在上传与提交…' : '提交工作流' }}</button>
               <WorkbenchModule title="图片输出" icon="book" hint="图片与视频结果，点击查看或保存" role-name="outputs">
