@@ -170,12 +170,12 @@ watch(() => props.scene, fit, { flush: 'post' })
 }
 .canvas-count { align-self: center; white-space: nowrap; margin-right: auto; }
 .canvas-shortcuts { min-width: 0; display: flex; align-items: flex-end; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
-.canvas-tools button {
+.canvas-tools button, .canvas-tools :slotted(button) {
   flex: none; min-height: 42px; min-width: 34px; padding: 4px 9px; border: 1px solid #615441;
   border-radius: 5px 5px 0 0; background: #26272f; color: #f1d8a0; font-size: 12px; white-space: nowrap;
 }
 .canvas-tools .canvas-view-toggle { align-self: flex-end; background: #403529; border-color: #9b784b; }
-.canvas-tools :deep(.canvas-submit) { background: #b48748; color: #151920; }
+.canvas-tools :slotted(.canvas-submit) { background: #b48748; color: #151920; }
 .canvas-viewport { position: relative; height: clamp(360px, 63dvh, 720px); overflow: hidden; touch-action: none; user-select: none; background: #0d151f; cursor: grab; }
 .workflow-canvas.canvas-fullscreen {
   position: fixed; z-index: 28; inset: 0; display: flex; flex-direction: column;

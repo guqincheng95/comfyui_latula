@@ -448,6 +448,13 @@ await diagram.locator('[data-canvas-node="101"]').waitFor()
 await page.getByRole('button',{name:'返回',exact:true}).click()
 await switcher.getByRole('button',{name:/第二个已验证工作流/}).click()
 await page.getByRole('heading',{level:1,name:'第二个已验证工作流'}).waitFor()
+await page.waitForFunction(()=>new Promise(resolve=>{
+ const request=indexedDB.open('latula-v1')
+ request.onsuccess=()=>{
+  const db=request.result,read=db.transaction('config').objectStore('config').get('main')
+  read.onsuccess=()=>{db.close();resolve(read.result?.workflows.some(w=>w.id===read.result.activeId && w.name==='第二个已验证工作流'))}
+ }
+}))
 await page.reload()
 await page.getByRole('button',{name:'进入工作流',exact:true}).click()
 await page.getByRole('heading',{level:1,name:'第二个已验证工作流'}).waitFor()
