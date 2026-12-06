@@ -3,13 +3,13 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 
 const props = defineProps({
   scene: { type: Object, required: true }, prefix: String, positions: { type: Object, default: () => ({}) },
-  modes: { type: Object, default: () => ({}) }, execution: Object,
+  modes: { type: Object, default: () => ({}) }, execution: Object, fullscreen: Boolean, dialogOpen: Boolean,
 })
-const emit = defineEmits(['select', 'move'])
+const emit = defineEmits(['select', 'move', 'fullscreen'])
 const viewport = ref(null), drag = ref(null)
 const view = reactive({ x: 0, y: 0, zoom: 1 })
 const pointers = new Map()
-let gesture, observer, measured = false
+let gesture, observer
 const nodes = computed(() => props.scene.nodes.map(node => {
   const position = drag.value?.id === node.id ? drag.value : props.positions[node.id]
   return position ? { ...node, x: position.x, y: position.y } : node
@@ -44,7 +44,6 @@ function fit() {
   view.zoom = Math.min(1.05, limit(Math.min((w - 34) / width, (h - 36) / height)))
   view.x = (w - width * view.zoom) / 2 - x * view.zoom
   view.y = (h - height * view.zoom) / 2 - y * view.zoom
-  measured = true
 }
 function point(event) {
   const rect = viewport.value.getBoundingClientRect()
@@ -109,7 +108,7 @@ function finish(event) {
   }
 }
 onMounted(() => {
-  observer = new ResizeObserver(() => { if (!measured) fit() })
+  observer = new ResizeObserver(fit)
   observer.observe(viewport.value)
   fit()
 })
@@ -118,17 +117,21 @@ watch(() => props.scene, fit, { flush: 'post' })
 </script>
 
 <template>
-  <section class="workflow-canvas" aria-label="工作流画布">
-    <div class="canvas-tools">
-      <span>{{ nodes.length }} 个节点 <span aria-hidden="true">·</span> {{ edges.length }} 条连线</span>
-      <div>
+  <section class="workflow-canvas" :class="{ 'canvas-fullscreen': fullscreen }" :inert="dialogOpen"
+    aria-label="工作流画布" @keydown.esc="fullscreen && emit('fullscreen', false)">
+    <div class="canvas-tools" role="toolbar" aria-label="画布工具栏">
+      <button v-if="fullscreen" class="canvas-view-toggle" type="button" @click="emit('fullscreen', false)">返回画布</button>
+      <span class="canvas-count">{{ nodes.length }} 个节点 · {{ edges.length }} 条连线</span>
+      <div class="canvas-shortcuts">
+        <button v-if="!fullscreen" class="canvas-view-toggle" type="button" @click="emit('fullscreen', true)">进入全屏</button>
+        <button type="button" @click="fit">全图定位</button>
         <button type="button" aria-label="缩小画布" @click="zoomAt(0.75)">−</button>
         <button type="button" aria-label="放大画布" @click="zoomAt(1.33)">+</button>
-        <button type="button" @click="fit">全图</button>
+        <slot name="actions" />
       </div>
     </div>
+    <slot name="panel" />
     <div ref="viewport" class="canvas-viewport"
-      :style="{ backgroundPosition: view.x + 'px ' + view.y + 'px', backgroundSize: Math.max(9, 28 * view.zoom) + 'px ' + Math.max(9, 28 * view.zoom) + 'px' }"
       @pointerdown="start" @pointermove="move" @pointerup="finish" @pointercancel="finish" @lostpointercapture="finish"
       @wheel.prevent="zoomAt(Math.exp(-$event.deltaY * 0.0015), point($event))">
       <div class="canvas-world" :style="{ transform: `translate(${view.x}px,${view.y}px) scale(${view.zoom})` }">
@@ -160,11 +163,29 @@ watch(() => props.scene, fit, { flush: 'post' })
 </template>
 
 <style scoped>
-.workflow-canvas { border: 1px solid #816643; border-radius: 5px; overflow: hidden; background: #111923; }
-.canvas-tools { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 5px 9px; color: #d3c0a2; font-size: 12px; border-bottom: 1px solid #5b4b39; }
-.canvas-tools > div { display: flex; gap: 5px; }
-.canvas-tools button { min-width: 38px; min-height: 42px; padding: 3px 7px; border: 1px solid #5f513e; border-radius: 3px; background: #26242a; color: #f1d8a0; font-size: 14px; }
-.canvas-viewport { position: relative; height: clamp(360px, 63dvh, 720px); overflow: hidden; touch-action: none; user-select: none; background: radial-gradient(circle, #9bb5d330 0.9px, transparent 1.2px) #0d151f; cursor: grab; }
+.workflow-canvas { position: relative; border: 1px solid #816643; border-radius: 5px; overflow: hidden; background: #111923; }
+.canvas-tools {
+  position: relative; z-index: 1; display: flex; align-items: stretch; gap: 8px;
+  padding: 6px 9px 0; color: #d3c0a2; font-size: 12px; background: #171f2c; border-bottom: 1px solid #655742;
+}
+.canvas-count { align-self: center; white-space: nowrap; margin-right: auto; }
+.canvas-shortcuts { min-width: 0; display: flex; align-items: flex-end; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
+.canvas-tools button {
+  flex: none; min-height: 42px; min-width: 34px; padding: 4px 9px; border: 1px solid #615441;
+  border-radius: 5px 5px 0 0; background: #26272f; color: #f1d8a0; font-size: 12px; white-space: nowrap;
+}
+.canvas-tools .canvas-view-toggle { align-self: flex-end; background: #403529; border-color: #9b784b; }
+.canvas-tools :deep(.canvas-submit) { background: #b48748; color: #151920; }
+.canvas-viewport { position: relative; height: clamp(360px, 63dvh, 720px); overflow: hidden; touch-action: none; user-select: none; background: #0d151f; cursor: grab; }
+.workflow-canvas.canvas-fullscreen {
+  position: fixed; z-index: 28; inset: 0; display: flex; flex-direction: column;
+  height: 100dvh; border: 0; border-radius: 0; background: #0d151f;
+}
+.canvas-fullscreen .canvas-tools {
+  padding: calc(6px + env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+}
+.canvas-fullscreen .canvas-viewport { flex: 1; min-height: 0; height: auto; }
+@media (max-width: 600px) { .canvas-count { display: none; } }
 .canvas-viewport:active { cursor: grabbing; }
 .canvas-world { position: absolute; inset: 0 auto auto 0; transform-origin: 0 0; width: 1px; height: 1px; }
 .canvas-wires { position: absolute; inset: 0 auto auto 0; overflow: visible; fill: none; stroke-width: 3; pointer-events: none; opacity: 0.88; }

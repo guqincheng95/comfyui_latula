@@ -14,13 +14,15 @@ s=s.replace('@mipmap/ic_launcher_round','@drawable/latula_launcher').replace('@m
 shutil.copyfile(f/'native/latula_launcher.xml',f/'android/app/src/main/res/drawable/latula_launcher.xml')
 shutil.copyfile(f/'native/latula_styles.xml',f/'android/app/src/main/res/values/styles.xml')
 java=f/'android/app/src/main/java/com/latula/mobile'
-shutil.copyfile(f/'native/LatulaCredentialsPlugin.java',java/'LatulaCredentialsPlugin.java')
+for plugin in ['LatulaCredentialsPlugin.java', 'LatulaCanvasOrientationPlugin.java']:
+    shutil.copyfile(f/'native'/plugin,java/plugin)
 (java/'MainActivity.java').write_text('''package com.latula.mobile;
 import android.os.Bundle;
 import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     @Override public void onCreate(Bundle savedInstanceState) {
         registerPlugin(LatulaCredentialsPlugin.class);
+        registerPlugin(LatulaCanvasOrientationPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

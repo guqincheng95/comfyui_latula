@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { Capacitor } from '@capacitor/core'
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { App as NativeApp } from '@capacitor/app'
 import { Haptics, ImpactStyle } from '@capacitor/haptics'
 import GameIcon from './components/GameIcon.vue'
@@ -35,6 +35,9 @@ const downloadKey = ref(''), downloadProgress = ref(null), outputErrors = reacti
 const exitOpen = ref(false), confirmRemove = ref(null), confirmRelease = ref(false), releasing = ref(false)
 const promptOrdering = ref(false), advancedOpen = ref(false)
 const commonHeading = ref(null), advancedPanel = ref(null)
+const canvasOrientation = registerPlugin('LatulaCanvasOrientation')
+const canvasFullscreen = ref(false), canvasProgressOpen = ref(false), switchingWorkflow = ref(false)
+let orientationChange = Promise.resolve()
 const workbenchView = ref('choose'), canvasPath = ref([]), canvasNode = ref(null)
 const liveExecution = reactive({}), executionWatchers = new Map()
 const reload = () => window.location.reload()
@@ -48,6 +51,10 @@ const providerName = workflow => (workflow.remote ? 'ComfyUI · 远程电脑' : 
 const types = ['textarea','image','video','audio','number','select','toggle','text']
 let toastTimer, saveTimer, pollTimer, polling = false, backListener, stateListener
 const active = computed(() => config.workflows.find(workflow => workflow.id === config.activeId))
+const switchableWorkflows = computed(() => config.workflows.filter(workflow =>
+  workflow.id !== config.activeId && (workflow.graph || workflow.provider === 'runway')
+  && connectionLabel(workflow) === '已连接'))
+const quickSwitchFiles = new Map()
 const canvasScopeKey = computed(() => JSON.stringify(canvasPath.value))
 const canvasPrefix = computed(() => canvasPath.value.length ? canvasPath.value.join(':') + ':' : '')
 const canvasScene = computed(() => {
@@ -139,7 +146,17 @@ function saveCanvasPosition({ id, x, y }) {
   workflow.canvasPositions = { ...saved, [scope]: { ...saved[scope], [id]: { x, y } } }
   deferredSave()
 }
+function setCanvasFullscreen(fullscreen) {
+  if (canvasFullscreen.value === fullscreen) return
+  canvasFullscreen.value = fullscreen
+  if (Capacitor.getPlatform() === 'android') {
+    orientationChange = orientationChange.then(() => fullscreen ? canvasOrientation.enter() : canvasOrientation.leave())
+      .catch(() => notify('屏幕方向未能切换，可手动旋转手机'))
+  }
+}
 function changeWorkbench(view) {
+  setCanvasFullscreen(false)
+  canvasProgressOpen.value = false
   workbenchView.value = view
   canvasNode.value = null
   advancedOpen.value = false
@@ -265,6 +282,8 @@ function back() {
   if (draft.value) { draft.value = null; return }
   if (page.value === 'workbench') {
     if (canvasNode.value) { canvasNode.value = null; return }
+    if (canvasProgressOpen.value) { canvasProgressOpen.value = false; return }
+    if (canvasFullscreen.value) { setCanvasFullscreen(false); return }
     if (workbenchView.value === 'canvas' && canvasPath.value.length) { canvasPath.value = canvasPath.value.slice(0, -1); return }
     if (workbenchView.value !== 'choose') { changeWorkbench('choose'); return }
   }
@@ -453,6 +472,7 @@ async function saveWorkflow(equip = true) {
     if (workflow.provider === 'comfy' && !workflow.graph && !workflow.canvas) throw new Error('请先导入画布或 API 工作流')
     if (workflow.address !== workflow.checkedAddress) workflow.connection = 'unchecked'
     workflow.updatedAt = Date.now()
+    quickSwitchFiles.delete(workflow.id)
     const index = config.workflows.findIndex(item => item.id === workflow.id)
     if (index < 0) config.workflows.push(copy(workflow))
     else config.workflows.splice(index, 1, copy(workflow))
@@ -462,12 +482,29 @@ async function saveWorkflow(equip = true) {
     if (equip) go('home')
   } catch (error) { notify(error.message) }
 }
+async function switchWorkflow(workflow) {
+  if (busy.value || releasing.value || switchingWorkflow.value || workflow.id === config.activeId) return
+  switchingWorkflow.value = true
+  const currentId = config.activeId
+  if (Object.keys(files).length) quickSwitchFiles.set(currentId, { ...files })
+  else quickSwitchFiles.delete(currentId)
+  config.activeId = workflow.id
+  canvasPath.value = []
+  changeWorkbench('choose')
+  tap()
+  const saving = persist()
+  await nextTick()
+  Object.assign(files, quickSwitchFiles.get(workflow.id))
+  quickSwitchFiles.delete(workflow.id)
+  try { await saving } finally { switchingWorkflow.value = false }
+}
 async function equip(workflow) { config.activeId = workflow.id; await persist(); tap(); notify('已装配「' + workflow.name + '」') }
 async function duplicate(workflow) { pairingInput.value='';draft.value = { ...copy(workflow), id: uid(), name: workflow.name + ' · 副本' } }
 async function deleteWorkflow(workflow) {
   config.workflows = config.workflows.filter(item => item.id !== workflow.id)
   if (config.activeId === workflow.id) config.activeId = ''
   delete config.drafts[workflow.id]
+  quickSwitchFiles.delete(workflow.id)
   await persist(); confirmRemove.value = null; notify('已移除本地配置，历史任务仍保留')
 }
 watch(() => config.activeId + ':' + (active.value?.updatedAt || ''), () => {
@@ -582,7 +619,7 @@ async function pollAll() {
 }
 async function cancel(task) { try { await cancelTask(copy(task)); await patch(task, { status: 'CANCELED', detail: '已从服务端待执行队列移除' }); notify('排队任务已移除') } catch (error) { notify(error.message) } }
 async function favorite(task) { await patch(task, { favorite: !task.favorite }); tap() }
-function openTask(task) { page.value = 'history'; selectedTaskId.value = task.id; nextTick(() => window.scrollTo({ top: 0, behavior: 'instant' })); tap() }
+function openTask(task) { setCanvasFullscreen(false); canvasProgressOpen.value = false; page.value = 'history'; selectedTaskId.value = task.id; nextTick(() => window.scrollTo({ top: 0, behavior: 'instant' })); tap() }
 async function reuse(task) {
   let workflow = config.workflows.find(item => item.id === task.workflow.id)
   if (!workflow) { workflow = copy(task.workflow); config.workflows.push(workflow) }
@@ -656,7 +693,7 @@ onMounted(async () => {
   } catch (error) { fatal.value = error.message || '本地数据加载失败'; loaded.value = true }
 })
 function itemStatus(task) { return task.status === 'UPLOADING' ? 'INTERRUPTED' : 'REVIEW' }
-onBeforeUnmount(() => { for (const id of executionWatchers.keys()) stopExecutionWatch(id); clearTimeout(pollTimer); flushWorkbench(); clearTimeout(toastTimer); document.removeEventListener('visibilitychange', visibility); backListener?.remove(); stateListener?.remove() })
+onBeforeUnmount(() => { setCanvasFullscreen(false); for (const id of executionWatchers.keys()) stopExecutionWatch(id); clearTimeout(pollTimer); flushWorkbench(); clearTimeout(toastTimer); document.removeEventListener('visibilitychange', visibility); backListener?.remove(); stateListener?.remove() })
 </script>
 
 <template>
@@ -681,7 +718,7 @@ onBeforeUnmount(() => { for (const id of executionWatchers.keys()) stopExecution
         </div>
       </main>
       <div v-else class="interior-shell">
-        <header class="page-header"><button class="icon-button" aria-label="返回" @click="back"><GameIcon name="back" /></button><div><small>拉图 · 月夜工坊</small><h1>{{ pageTitle }}</h1></div><button class="icon-button" aria-label="返回主页" @click="go('home')"><GameIcon name="cat" /></button></header>
+        <header class="page-header" :inert="canvasFullscreen"><button class="icon-button" aria-label="返回" @click="back"><GameIcon name="back" /></button><div><small>拉图 · 月夜工坊</small><h1>{{ pageTitle }}</h1></div><button class="icon-button" aria-label="返回主页" @click="go('home')"><GameIcon name="cat" /></button></header>
         <main class="page-body">
           <div v-if="storageError" class="notice error" role="alert">{{ storageError }}</div>
           <template v-if="page === 'assemble'">
@@ -721,8 +758,8 @@ onBeforeUnmount(() => { for (const id of executionWatchers.keys()) stopExecution
 
           <template v-else-if="page === 'workbench'">
             <template v-if="active">
-              <section class="intro"><GameIcon name="book" :size="35" /><div><h2>{{ active.name }}</h2><p>{{ providerName(active) }} · {{ active.remote && active.address ? remoteRoute(active.address) : '一份工作流，两种界面' }}</p></div><button class="icon-button" aria-label="编辑当前工作流" @click="edit(active); advancedOpen = false; page = 'assemble'"><GameIcon name="gear" /></button></section>
-              <nav class="workbench-views" :class="{ 'view-chooser': workbenchView === 'choose' }" aria-label="工作流界面">
+              <section class="intro" :inert="canvasFullscreen"><GameIcon name="book" :size="35" /><div><h2>{{ active.name }}</h2><p>{{ providerName(active) }} · {{ active.remote && active.address ? remoteRoute(active.address) : '一份工作流，两种界面' }}</p></div><button class="icon-button" aria-label="编辑当前工作流" @click="edit(active); advancedOpen = false; page = 'assemble'"><GameIcon name="gear" /></button></section>
+              <nav :inert="canvasFullscreen" class="workbench-views" :class="{ 'view-chooser': workbenchView === 'choose' }" aria-label="工作流界面">
                 <button type="button" class="wood-button" :aria-pressed="workbenchView === 'canvas'" :disabled="!canOpenCanvas" @click="changeWorkbench('canvas')">
                   <GameIcon name="canvas" />进入画布
                 </button>
@@ -730,25 +767,60 @@ onBeforeUnmount(() => { for (const id of executionWatchers.keys()) stopExecution
                   <GameIcon name="gear" />进入模块化
                 </button>
               </nav>
+              <section v-if="workbenchView === 'choose' && switchableWorkflows.length" class="workflow-switcher" aria-label="工作流快捷切换">
+                <h3>切换工作流</h3>
+                <div class="workflow-switch-grid">
+                  <button v-for="workflow in switchableWorkflows" :key="workflow.id" type="button"
+                    class="wood-button workflow-switch-card" :disabled="busy || releasing || switchingWorkflow" @click="switchWorkflow(workflow)">
+                    <GameIcon name="book" :size="22" />
+                    <span><strong>{{ workflow.name }}</strong><small>{{ providerName(workflow) }}</small></span>
+                  </button>
+                </div>
+              </section>
               <section v-if="workbenchView === 'modules' && active.runtime" class="parchment runtime-panel"><div class="section-heading"><div><h3>运行模块</h3><small>点击道具切换功能；勾选可组合输出。切换保留参数和已选素材。</small></div><GameIcon name="gear" /></div>
                 <div class="module-rack"><article v-for="module in modules" :key="module.id" :data-output-id="module.id" class="module-item" :class="{selected:active.runtime.outputs.includes(module.id)}"><button :disabled="busy" :aria-label="'切换模块 ' + (active.branchNames[module.id] || module.label)" :aria-pressed="active.runtime.outputs.includes(module.id)" @click="activateModule(module.id)"><span class="module-prop"><GameIcon name="book" :size="32" /></span><strong>{{ active.branchNames[module.id] || module.label }}</strong><small>{{ active.runtime.outputs.includes(module.id) ? '已启用' : '已停用' }}</small></button><label class="check-label"><input type="checkbox" :aria-label="'启用输出 ' + module.id" :checked="active.runtime.outputs.includes(module.id)" :disabled="busy" @change="toggleModule(module.id,$event.target.checked)" />参与运行</label></article></div>
                 <details><summary>模块命名</summary><div v-for="module in modules" :key="'name-'+module.id" class="field-group"><label :for="'module-name-'+module.id">{{ module.label }}</label><input :id="'module-name-'+module.id" v-model="active.branchNames[module.id]" :disabled="busy" placeholder="模块显示名称" @change="deferredSave" /></div></details>
                 <p v-if="projection.error" class="notice" role="alert">{{ projection.error }}</p>
                 <button class="text-button" :disabled="syncing || busy" @click="syncDefinitions()">{{ syncing ? '正在同步…' : '同步控件选项' }}</button>
               </section>
-              <section v-if="workbenchView !== 'choose' && active.provider === 'runninghub'" class="parchment"><div class="field-group"><label for="workbench-key">RunningHub API Key</label><input id="workbench-key" type="password" v-model="apiKeyInput" autocomplete="off" autocapitalize="off" spellcheck="false" @input="keySaved = false" placeholder="填写你自己的 API Key" /><small>{{ keySaved ? '本机密钥已就绪' : '提交前请填写密钥' }} · 工作流 {{ active.workflowId }}</small><button class="text-button" @click="saveKeyButton">保存密钥</button></div><p class="muted">提交将使用 RunningHub 账户额度。按当前启用/旁路状态提交执行图；网络异常不会自动重新提交。</p></section>
+              <section v-if="!canvasFullscreen && workbenchView !== 'choose' && active.provider === 'runninghub'" class="parchment"><div class="field-group"><label for="workbench-key">RunningHub API Key</label><input id="workbench-key" type="password" v-model="apiKeyInput" autocomplete="off" autocapitalize="off" spellcheck="false" @input="keySaved = false" placeholder="填写你自己的 API Key" /><small>{{ keySaved ? '本机密钥已就绪' : '提交前请填写密钥' }} · 工作流 {{ active.workflowId }}</small><button class="text-button" @click="saveKeyButton">保存密钥</button></div><p class="muted">提交将使用 RunningHub 账户额度。按当前启用/旁路状态提交执行图；网络异常不会自动重新提交。</p></section>
               <template v-if="workbenchView === 'canvas'">
-                <button v-if="canvasPath.length" type="button" class="text-button" @click="canvasPath = canvasPath.slice(0, -1)">返回上一级画布</button>
-                <WorkflowCanvas :key="active.id + canvasScopeKey" :scene="canvasScene" :prefix="canvasPrefix"
+                <WorkflowCanvas :key="active.id" :scene="canvasScene" :prefix="canvasPrefix"
                   :positions="active.canvasPositions?.[canvasScopeKey]" :modes="active.runtime?.nodeModes"
-                  :execution="canvasExecution" @select="canvasNode = $event" @move="saveCanvasPosition" />
-                <div v-if="active.graph" class="canvas-actions">
+                  :execution="canvasExecution" :fullscreen="canvasFullscreen" :dialog-open="!!(canvasNode || confirmRelease || maskEditing)"
+                  @select="canvasNode = $event" @move="saveCanvasPosition" @fullscreen="setCanvasFullscreen">
+                  <template #actions>
+                    <button v-if="canvasPath.length" type="button" @click="canvasPath = canvasPath.slice(0, -1)">返回上一级画布</button>
+                    <button type="button" :aria-expanded="canvasProgressOpen" @click="canvasProgressOpen = !canvasProgressOpen">查看进度</button>
+                    <button v-if="active.graph && active.provider === 'comfy'" type="button"
+                      :disabled="busy || releasing" @click="confirmRelease = true">清理缓存</button>
+                    <button v-if="canvasFullscreen && active.graph" class="canvas-submit" type="button"
+                      :disabled="busy || releasing || !!projection.error" @click="generate">{{ busy ? '提交中…' : '提交工作流' }}</button>
+                  </template>
+                  <template #panel>
+                    <section v-if="canvasProgressOpen" class="canvas-progress-panel" aria-label="工作流进度">
+                      <div class="section-heading">
+                        <strong>{{ latestTask ? STATUS[latestTask.status] || latestTask.status : '暂无任务' }}</strong>
+                        <button class="text-button" type="button" @click="canvasProgressOpen = false">关闭进度</button>
+                      </div>
+                      <template v-if="latestTask">
+                        <p>{{ latestTask.detail }}</p>
+                        <p v-if="canvasExecution">{{ canvasScene.nodes.find(node => node.execId === canvasExecution.node)?.title || '节点 ' + canvasExecution.node }}
+                          <span v-if="canvasExecution.total"> · {{ canvasExecution.step }} / {{ canvasExecution.total }} 步</span>
+                        </p>
+                        <progress v-if="canvasExecution?.total" :value="canvasExecution.step" :max="canvasExecution.total" />
+                        <progress v-else-if="latestTask.progress != null" :value="latestTask.progress" max="100" />
+                        <button class="text-button" type="button" @click="openTask(latestTask)">查看任务详情</button>
+                      </template>
+                    </section>
+                  </template>
+                </WorkflowCanvas>
+                <div v-if="active.graph && !canvasFullscreen" class="canvas-actions">
                   <button class="text-button" :disabled="syncing || busy" @click="syncDefinitions()">{{ syncing ? '正在同步…' : '同步控件选项' }}</button>
-                  <button v-if="active.provider === 'comfy'" class="text-button" :disabled="busy || releasing" @click="confirmRelease = true">卸载模型与释放缓存</button>
                 </div>
                 <p v-if="projection.error" class="notice" role="alert">{{ projection.error }}</p>
               </template>
-              <template v-if="workbenchView !== 'choose' && !active.graph && active.provider !== 'runway'">
+              <template v-if="!canvasFullscreen && workbenchView !== 'choose' && !active.graph && active.provider !== 'runway'">
                 <section class="parchment canvas-preview-hint">
                   <p>已导入普通画布。关联同一工作流的 API JSON 后即可操作参数和提交。</p>
                   <button type="button" class="text-button" @click="edit(active); page = 'assemble'">关联 API 工作流</button>
@@ -783,7 +855,7 @@ onBeforeUnmount(() => { for (const id of executionWatchers.keys()) stopExecution
                 @notice="notify" @mode="setNodeMode" @move="moveNode" @open="advancedOpen = $event" @back="scrollToSettings(false)" />
               <button v-if="active.provider === 'comfy'" class="wood-button small resource-action" :disabled="busy || releasing" @click="confirmRelease = true">{{ releasing ? '正在请求释放…' : '卸载模型与释放缓存' }}</button>
               </template>
-              <template v-if="workbenchView !== 'choose' && (active.graph || active.provider === 'runway')">
+              <template v-if="!canvasFullscreen && workbenchView !== 'choose' && (active.graph || active.provider === 'runway')">
               <button class="gold-button wide submit-button" :disabled="busy || releasing || !!projection.error" @click="generate"><GameIcon name="play" />{{ busy ? '正在上传与提交…' : '提交工作流' }}</button>
               <WorkbenchModule title="图片输出" icon="book" hint="图片与视频结果，点击查看或保存" role-name="outputs">
                 <template v-if="latestTask" #action><button class="text-button" @click="openTask(latestTask)">查看任务</button></template>

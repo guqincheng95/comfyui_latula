@@ -76,6 +76,14 @@ def wait_text(text):
         time.sleep(0.25)
     raise AssertionError('UI timeout: ' + text + '; page=' + str(js('document.body?.innerText')))
 
+def wait_orientation(landscape):
+    for _ in range(80):
+        if js('innerWidth > innerHeight') == landscape:
+            return
+        time.sleep(0.25)
+    raise AssertionError('Android viewport did not reach the expected screen orientation')
+
+
 def click(text):
     js("(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')===" + json.dumps(text) + "||b.textContent.trim()===" + json.dumps(text) + ");if(!b)throw Error('Missing button');b.click()})()")
 
@@ -108,7 +116,23 @@ try:
     field('工作流名称', 'Android 安装验证')
     click('保存并装配')
     wait_text('进入工作流')
-    click('进入工作流');click('进入模块化')
+    click('进入工作流')
+    wait_text('进入画布')
+    wait_orientation(False)
+    click('进入画布')
+    wait_text('进入全屏')
+    click('进入全屏')
+    wait_orientation(True)
+    wait_text('查看进度')
+    assert js("getComputedStyle(document.querySelector('.canvas-viewport')).backgroundImage") == 'none'
+    click('全图定位')
+    click('查看进度')
+    wait_text('暂无任务')
+    click('关闭进度')
+    screenshot('canvas-fullscreen-landscape')
+    click('返回画布')
+    wait_orientation(False)
+    click('进入模块化')
     wait_text('参考图片')
     field('正向提示词', 'Android 原生网络协议验证')
     js("(()=>{const input=document.querySelector('input[type=file][aria-label=\"参考图片\"]');const d=new DataTransfer();d.items.add(new File(['<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><rect width=\"64\" height=\"64\" fill=\"gold\"/></svg>'],'native-reference.svg',{type:'image/svg+xml'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()")
@@ -253,7 +277,7 @@ try:
     logs = adb('logcat', '-d', '-s', 'AndroidRuntime:E', text=True)
     (OUT / 'android-runtime.log').write_text(logs)
     assert 'FATAL EXCEPTION' not in logs, logs
-    (OUT / 'summary.txt').write_text('PASS: Android 15 API 35 emulator: install/launch/settings/native back; ComfyUI import/schema/native HTTP upload/submit/result/favorite/restart. RunningHub local fixture: generic schema, runtime module switching with retained drafts/files, typed bypass, model/sampler dropdowns, two images and drawn MASK in native upload, one submit, V2 results; Android Keystore ciphertext and cold-restart decryption; no automatic resubmit or AndroidRuntime fatal exception. First-party remote relay and companion fixture: paired native upload, task and authenticated result, ciphertext on disk. No real platform API, GPU generation, physical phone picker or paid API used.\n')
+    (OUT / 'summary.txt').write_text('PASS: Android 15 API 35 emulator: install/launch/settings/native back and landscape canvas orientation restore; ComfyUI import/schema/native HTTP upload/submit/result/favorite/restart. RunningHub local fixture: generic schema, runtime module switching with retained drafts/files, typed bypass, model/sampler dropdowns, two images and drawn MASK in native upload, one submit, V2 results; Android Keystore ciphertext and cold-restart decryption; no automatic resubmit or AndroidRuntime fatal exception. First-party remote relay and companion fixture: paired native upload, task and authenticated result, ciphertext on disk. No real platform API, GPU generation, physical phone picker or paid API used.\n')
     print((OUT / 'summary.txt').read_text())
 except Exception:
     screenshot('failure')
