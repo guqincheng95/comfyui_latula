@@ -4,6 +4,7 @@ import { chromium } from 'playwright'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import { verifyBatchImport } from './batch-ui-check.mjs'
 const root=path.resolve(import.meta.dirname,'..')
 await fs.mkdir(path.join(root,'test-results'),{recursive:true})
 await fs.writeFile(path.join(root,'tests/fixtures/input.svg'),'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#d4a45f"/></svg>')
@@ -484,4 +485,5 @@ assert.deepEqual(errors,[])
 console.log('PASS: prompt filtering, prompt order persistence, adaptive textarea height, resolution dropdown and idle resource release.')
 console.log('PASS: common and advanced node collapse, touch long press, per-workflow placement persistence and range input.')
 console.log('PASS: canvas entry, drag persistence, shared parameters, slider and live node progress.')
+await verifyBatchImport(browser)
 await browser.close()

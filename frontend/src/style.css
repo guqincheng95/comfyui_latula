@@ -58,3 +58,51 @@ body:has(.canvas-fullscreen) { overflow: hidden; }
 .canvas-progress-panel .section-heading { margin-bottom: 6px; }
 .canvas-progress-panel p { margin: 8px 0; font-size: 13px; overflow-wrap: anywhere; }
 .canvas-progress-panel progress { display: block; width: 100%; accent-color: #d8b374; }
+
+.workflow-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  margin: 12px 0;
+}
+.workflow-file-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border: 1px solid #a38b674d;
+  color: #b6aa95;
+  background: #141b23b3;
+  font-size: 11px;
+}
+.workflow-file-badge.is-present {
+  border-color: #7ca58b;
+  color: #b5dfc3;
+  background: #35584242;
+}
+.batch-pickers {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 14px 0 20px;
+}
+.batch-pickers .workflow-import {
+  margin: 0;
+  min-height: 108px;
+  padding: 12px 6px;
+}
+.batch-pickers .workflow-import:focus-within { outline: 2px solid #eec98b; }
+.batch-pickers small { color: var(--muted); }
+.batch-connection { margin: 16px 0 6px; }
+.batch-review { margin-top: 18px; }
+.batch-overwrite { margin-bottom: 8px; }
+.batch-row, .batch-errors li {
+  overflow-wrap: anywhere;
+  padding: 10px 0;
+  border-top: 1px solid #b58c4e40;
+}
+.batch-row strong, .batch-row small, .batch-errors small { display: block; }
+.batch-row small, .batch-errors small { color: var(--muted); margin-top: 4px; }
+.batch-row .workflow-files { margin: 7px 0; }
+.batch-errors { list-style: none; padding: 0; margin: 0; }
+.batch-issue, .batch-errors strong { color: #e4bf8b; font-size: 12px; }

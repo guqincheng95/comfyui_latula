@@ -64,8 +64,16 @@ export function parseCanvasMetadata(raw) {
   return { ...result, subgraphs }
 }
 
+const exportSuffix = /(?:[\s_.+-]+(api([\s_-]*format)?|canvas|workflow|普通画布|画布|普通工作流|工作流)|\s*\((api([\s_-]*format)?|canvas|workflow|普通画布|画布|普通工作流|工作流)\))$/i
+
+export function workflowDisplayName(name) {
+  const title = name.normalize('NFKC').trim()
+  const stem = title.replace(exportSuffix, '')
+  return (stem === title ? title.replace(/(.)(?:API|画布)$/, '$1') : stem).trim()
+}
+
 export function normalizedWorkflowName(name) {
-  return name.normalize('NFKC').replace(/(?:[ _-]*api|[ _-]*画布)$/i, '').replace(/[\s_()（）]+/g, '').toLowerCase()
+  return workflowDisplayName(name).replace(/[\s_()]+/g, '').toLowerCase()
 }
 
 function canvasNodeFor(canvas, id) {
