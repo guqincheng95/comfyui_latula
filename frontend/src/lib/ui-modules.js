@@ -75,3 +75,47 @@ export function orderedPromptFields(fields, order = []) {
  const rank = new Map(order.map((id, index) => [id, index]))
  return [...fields].sort((a, b) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity))
 }
+
+// Group the editable fields once. Multi-image inputs retain their shared upload rack.
+export function buildWorkbenchSections(modules, graph, canvas, placements, controls, automatic = {}) {
+ const sections = { inputs: [], prompts: [], sampling: [], custom: [], advanced: [] }
+ const groups = new Map()
+ function groupFor(id, field) {
+  if (!groups.has(id)) {
+   const node = graph?.[id]
+   const apiTitle = node?._meta?.title
+   const canvasNode = canvas?.nodes?.[id]
+   const canvasTitle = !canvasNode?.type || canvasNode.type === node?.class_type ? canvasNode?.title : undefined
+   const title = (apiTitle !== node?.class_type && apiTitle) || canvasTitle || field?.nodeTitle || node?.class_type || field?.label || '服务参数'
+   groups.set(id, { id, title, nodeId: node ? id : undefined, fields: [], extraFields: [], section: 'advanced' })
+  }
+  return groups.get(id)
+ }
+ for (const section of ['inputs', 'prompts', 'sampling']) {
+  for (const field of modules[section]) {
+   const group = groupFor(field.mediaGroup || field.nodeId || field.id, field)
+   if (group.section === 'advanced') group.section = section
+   group.fields.push(field)
+  }
+ }
+ for (const { fields } of modules.advanced) {
+  for (const field of fields) {
+   const group = groupFor(field.mediaGroup || field.nodeId || field.id, field)
+   if (group.section === 'advanced') group.fields.push(field)
+   else group.extraFields.push(field)
+  }
+ }
+ for (const [id, control] of controls) groupFor(id).control = control
+ for (const group of groups.values()) {
+  const placement = Object.hasOwn(placements || {}, group.id) ? placements[group.id] : undefined
+  const normalSection = !group.fields.length && automatic[group.id] ? automatic[group.id] : group.section
+  const section = placement === 'advanced' ? 'advanced'
+   : placement === 'common' && normalSection === 'advanced' ? 'custom' : normalSection
+  if (section === 'advanced') {
+   group.fields.push(...group.extraFields)
+   group.extraFields = []
+  }
+  sections[section].push(group)
+ }
+ return sections
+}

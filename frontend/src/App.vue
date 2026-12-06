@@ -1,19 +1,25 @@
 <script setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { Capacitor } from '@capacitor/core'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { Capacitor, registerPlugin } from '@capacitor/core'
 import { App as NativeApp } from '@capacitor/app'
 import { Haptics, ImpactStyle } from '@capacitor/haptics'
 import GameIcon from './components/GameIcon.vue'
 import ModuleFields from './components/ModuleFields.vue'
+import WorkflowCanvas from './components/WorkflowCanvas.vue'
+import WorkflowFiles from './components/WorkflowFiles.vue'
+import { planWorkflowBatch, readWorkflowBatch, readWorkflowFile, workflowFileKinds } from './lib/workflow-import'
+import { buildCanvasScene, compatibleCanvas, normalizedWorkflowName, openCanvasScope } from './lib/workflow-canvas'
+import { watchComfyExecution } from './lib/execution-events'
+import WorkbenchNode from './components/WorkbenchNode.vue'
 import WorkbenchModule from './components/WorkbenchModule.vue'
 import AdvancedModules from './components/AdvancedModules.vue'
-import { buildUIModules, orderedPromptFields } from './lib/ui-modules'
+import { buildUIModules, buildWorkbenchSections, orderedPromptFields } from './lib/ui-modules'
 import MaskEditor from './components/MaskEditor.vue'
 import TaskThumb from './components/TaskThumb.vue'
 import RemotePreview from './components/RemotePreview.vue'
 import { P2P_UPLOAD, remoteRoute, dropPeer } from './lib/p2p'
-import { remoteAddress, saveRemotePairing, removeRemotePairing } from './lib/remote'
-import { assembleWorkflow, copy, defaults, DISPLAY_VERSION, normalizeAddress, parseWorkflow, STATUS, TERMINAL, uid, validateValues } from './lib/workflow'
+import { remoteAddress, saveRemotePairing, removeRemotePairing, savedRemoteAddresses } from './lib/remote'
+import { assembleWorkflow, copy, defaults, DISPLAY_VERSION, normalizeAddress, STATUS, TERMINAL, uid, validateValues } from './lib/workflow'
 import { loadConfig, saveConfig, saveWorkbenchState, savePromptOrders, loadTasks, saveTask, removeTask, clearThumbs } from './lib/storage'
 import { checkConnection, submitTask, queryTask, cancelTask, readNodeDefinitions, freeComfyResources } from './lib/api'
 import { downloadOutput, clearNativeCache, readOutputBlob } from './lib/media'
@@ -23,17 +29,35 @@ import { assembleGraphUI, nodeCatalog, compileGraph, projectGraph, indexOutputSl
 
 const loaded = ref(false), fatal = ref('')
 const page = ref('home'), toast = ref(''), storageError = ref('')
-const config = reactive({ workflows: [], activeId: '', drafts: {}, settings: { reducedMotion: false, haptics: true } })
+const config = reactive({ workflows: [], activeId: '', drafts: {}, pairedAddresses: [], settings: { reducedMotion: false, haptics: true } })
 const tasks = ref([]), draft = ref(null), importing = ref(false), testing = ref(false), busy = ref(false)
 const values = reactive({}), files = reactive({})
+const batch = shallowRef(null), batchSaving = ref(false), overwriteBatch = ref(false)
+const batchPlan = computed(() => batch.value
+  ? planWorkflowBatch([...batch.value.api.entries, ...batch.value.canvas.entries], config.workflows, overwriteBatch.value)
+  : [])
+const batchCount = computed(() => batchPlan.value.filter(row => !row.issue).length)
 const selectedTaskId = ref(''), filter = ref('all'), favoriteOnly = ref(false), workflowFilter = ref('')
 const downloadKey = ref(''), downloadProgress = ref(null), outputErrors = reactive({})
 const exitOpen = ref(false), confirmRemove = ref(null), confirmRelease = ref(false), releasing = ref(false)
 const promptOrdering = ref(false), advancedOpen = ref(false)
+const commonHeading = ref(null), advancedPanel = ref(null)
+const canvasOrientation = registerPlugin('LatulaCanvasOrientation')
+const canvasFullscreen = ref(false), canvasProgressOpen = ref(false), switchingWorkflow = ref(false)
+let orientationChange = Promise.resolve()
+const workbenchView = ref('choose'), canvasPath = ref([]), canvasNode = ref(null)
+const liveExecution = reactive({}), executionWatchers = new Map()
 const reload = () => window.location.reload()
 const characterMode = ref('image')
 const apiKeyInput = ref(''), keySaved = ref(false)
 const pairingInput=ref('')
+const pairedComputers=ref([]), clearingPairing=ref(false)
+let pairingScan=0
+const hasSavedPairing=computed(()=>pairedComputers.value.includes(draft.value?.address))
+function pairingLabel(address) {
+  const url=new URL(address)
+  return url.host + ' · ' + url.pathname.split('/').at(-1)
+}
 const maskEditing = ref(null), syncing = ref(false)
 const maskBaseFile = computed(() => maskEditing.value ? files[maskEditing.value.virtualMask ? maskEditing.value.maskReference : maskEditing.value.id] : null)
 const draftBranches = computed(() => outputBranches(draft.value?.graph))
@@ -41,6 +65,19 @@ const providerName = workflow => (workflow.remote ? 'ComfyUI · 远程电脑' : 
 const types = ['textarea','image','video','audio','number','select','toggle','text']
 let toastTimer, saveTimer, pollTimer, polling = false, backListener, stateListener
 const active = computed(() => config.workflows.find(workflow => workflow.id === config.activeId))
+const switchableWorkflows = computed(() => config.workflows.filter(workflow =>
+  workflow.id !== config.activeId && (workflow.graph || workflow.provider === 'runway')
+  && connectionLabel(workflow) === '已连接'))
+const quickSwitchFiles = new Map()
+const canvasScopeKey = computed(() => JSON.stringify(canvasPath.value))
+const canvasPrefix = computed(() => canvasPath.value.length ? canvasPath.value.join(':') + ':' : '')
+const canvasScene = computed(() => {
+  const workflow = active.value
+  const path = canvasPath.value
+  return buildCanvasScene(workflow?.graph || {}, openCanvasScope(workflow?.canvas, path),
+    canvasPrefix.value, workflow?.canvas?.subgraphs)
+})
+const canOpenCanvas = computed(() => Boolean(active.value?.graph || active.value?.canvas))
 const catalog = computed(() => active.value?.graph ? nodeCatalog(active.value.graph, active.value.objectInfo) : {})
 const modules = computed(() => active.value?.graph ? runtimeOutputs(active.value.graph, catalog.value, active.value.canvas) : [])
 const outputSlots = computed(() => active.value?.graph ? indexOutputSlots(active.value.graph) : new Map())
@@ -58,14 +95,28 @@ const projection = computed(() => {
 const visibleFields = computed(() => (active.value?.fields || []).filter(f => f.enabled !== false && (!active.value?.runtime || (projection.value.visible.has(f.nodeId) && active.value.runtime.nodeModes?.[f.nodeId] !== 'bypass'))))
 const activeCount = computed(() => tasks.value.filter(task => task.remoteId && !TERMINAL.has(task.status)).length)
 const latestTask = computed(() => tasks.value.find(task => task.workflow.id === active.value?.id && (!active.value?.runtime || JSON.stringify([...(task.workflow.runtime?.outputs || [])].sort()) === JSON.stringify([...active.value.runtime.outputs].sort()))))
+const canvasExecution = computed(() => {
+  const task = latestTask.value
+  const update = task && liveExecution[task.id]
+  return update && !TERMINAL.has(task.status) && task.remoteId === update.promptId ? update : null
+})
+const allUIModules = computed(() => buildUIModules(active.value?.graph,
+  (active.value?.fields || []).filter(field => field.enabled !== false), catalog.value))
+const automaticSections = computed(() => {
+  const sections = {}
+  for (const name of ['inputs', 'prompts', 'sampling']) {
+    for (const field of allUIModules.value[name]) sections[field.mediaGroup || field.nodeId || field.id] ||= name
+  }
+  return sections
+})
 const uiModules = computed(() => {
   const fields = visibleFields.value.map(field => active.value?.provider === 'runway' && field.id === 'character' ? { ...field, kind: characterMode.value } : field)
   const sections = buildUIModules(active.value?.graph, fields, catalog.value)
   return { ...sections, prompts: orderedPromptFields(sections.prompts, active.value?.promptOrder) }
 })
-const advancedGroups = computed(() => {
-  const workflow = active.value, groups = new Map(uiModules.value.advanced.map(group => [group.id, group]))
-  if (!advancedOpen.value || !workflow?.runtime || !workflow.graph) return [...groups.values()]
+const nodeControls = computed(() => {
+  const workflow = active.value, controls = new Map()
+  if (!workflow?.runtime || !workflow.graph) return controls
   const graph = workflow.graph
   const outputs = new Set(modules.value.map(module => module.id))
   const controlled = new Set(Object.keys(workflow.runtime.nodeModes || {}).filter(id => workflow.runtime.nodeModes[id] !== 'enabled'))
@@ -74,16 +125,76 @@ const advancedGroups = computed(() => {
     for (const id of selected) controlled.add(id)
   } catch {}
   for (const id of controlled) {
-    const node = graph[id]
-    if (!node || outputs.has(id)) continue
-    const group = groups.get(id) || { id, title: node._meta?.title || node.class_type, fields: [] }
+    if (!graph[id] || outputs.has(id)) continue
+    const placement = workflow.nodePlacement?.[id]
+    if (!advancedOpen.value && placement !== 'common' && (placement === 'advanced' || !automaticSections.value[id])) continue
     let canBypass = true
     try { bypassLinks(graph, id, catalog.value, workflow.canvas, outputSlots.value) } catch { canBypass = false }
-    const mode = workflow.runtime.nodeModes[id] || 'enabled'
-    groups.set(id, { ...group, control: { mode, canBypass } })
+    controls.set(id, { mode: workflow.runtime.nodeModes[id] || 'enabled', canBypass })
   }
-  return [...groups.values()]
+  return controls
 })
+const workbenchSections = computed(() => buildWorkbenchSections(
+  uiModules.value, active.value?.graph, active.value?.canvas, active.value?.nodePlacement, nodeControls.value, automaticSections.value,
+))
+const canvasFields = computed(() => {
+  const id = canvasNode.value?.execId
+  if (!id) return []
+  const { inputs, prompts, sampling, advanced } = allUIModules.value
+  return [...inputs, ...prompts, ...sampling, ...advanced.flatMap(group => group.fields)]
+    .filter(field => field.nodeId === id || field.mediaGroup === id)
+})
+const canvasOutput = computed(() => modules.value.find(module => module.id === canvasNode.value?.execId))
+const canvasMode = computed(() => {
+  const id = canvasNode.value?.execId, workflow = active.value
+  if (!id || !workflow?.runtime || canvasOutput.value) return null
+  let canBypass = true
+  try { bypassLinks(workflow.graph, id, catalog.value, workflow.canvas, outputSlots.value) }
+  catch { canBypass = false }
+  return { mode: workflow.runtime.nodeModes[id] || 'enabled', canBypass }
+})
+function saveCanvasPosition({ id, x, y }) {
+  const workflow = active.value
+  if (!workflow) return
+  const scope = canvasScopeKey.value, saved = workflow.canvasPositions || {}
+  workflow.canvasPositions = { ...saved, [scope]: { ...saved[scope], [id]: { x, y } } }
+  deferredSave()
+}
+function setCanvasFullscreen(fullscreen) {
+  if (canvasFullscreen.value === fullscreen) return
+  canvasFullscreen.value = fullscreen
+  if (Capacitor.getPlatform() === 'android') {
+    orientationChange = orientationChange.then(() => fullscreen ? canvasOrientation.enter() : canvasOrientation.leave())
+      .catch(() => notify('屏幕方向未能切换，可手动旋转手机'))
+  }
+}
+function changeWorkbench(view) {
+  setCanvasFullscreen(false)
+  canvasProgressOpen.value = false
+  workbenchView.value = view
+  canvasNode.value = null
+  advancedOpen.value = false
+  nextTick(() => window.scrollTo({ top: 0, left: 0, behavior: 'instant' }))
+}
+const commonPrompts = computed(() => workbenchSections.value.prompts.flatMap(group => group.fields)
+  .filter(field => field.kind === 'textarea'))
+function scrollToSettings(advanced) {
+  if (advanced) {
+    advancedOpen.value = true
+    nextTick(() => advancedPanel.value?.$el.scrollIntoView({ block: 'start' }))
+  } else {
+    commonHeading.value?.scrollIntoView({ block: 'start' })
+  }
+}
+function moveNode(id, placement) {
+  const workflow = active.value
+  if (!workflow || busy.value || releasing.value) return
+  workflow.nodePlacement = { ...workflow.nodePlacement, [id]: placement }
+  deferredSave()
+  flushWorkbench()
+  tap()
+  notify(placement === 'common' ? '节点已提到常用区' : '节点已收进高级设置')
+}
 function setNodeMode(id, mode) {
   if (busy.value || releasing.value || !active.value?.runtime) return
   active.value.runtime.nodeModes[id] = mode
@@ -91,21 +202,31 @@ function setNodeMode(id, mode) {
 }
 function movePrompt(id, offset) {
   const workflow = active.value
-  const visible = uiModules.value.prompts.map(field => field.id)
+  const visible = commonPrompts.value.map(field => field.id)
   const index = visible.indexOf(id), neighbor = visible[index + offset]
   if (busy.value || !workflow || index < 0 || !neighbor) return
-  const all = buildUIModules(workflow.graph, workflow.fields.filter(field => field.enabled !== false), catalog.value).prompts
-  const order = orderedPromptFields(all, workflow.promptOrder).map(field => field.id)
-  const first = order.indexOf(id), second = order.indexOf(neighbor)
+  const ordered = orderedPromptFields(allUIModules.value.prompts, workflow.promptOrder)
+  const first = ordered.findIndex(field => field.id === id)
+  const second = ordered.findIndex(field => field.id === neighbor)
   if (first < 0 || second < 0) return
-  order[first] = neighbor
-  order[second] = id
-  workflow.promptOrder = order
+  const nodeKey = field => field.nodeId || field.id
+  const firstNode = nodeKey(ordered[first]), secondNode = nodeKey(ordered[second])
+  if (firstNode === secondNode) {
+    [ordered[first], ordered[second]] = [ordered[second], ordered[first]]
+  } else {
+    const pair = offset > 0 ? [secondNode, firstNode] : [firstNode, secondNode]
+    const swapped = pair.flatMap(node => ordered.filter(field => nodeKey(field) === node))
+    let next = 0
+    for (let i = 0; i < ordered.length; i++) {
+      if (pair.includes(nodeKey(ordered[i]))) ordered[i] = swapped[next++]
+    }
+  }
+  workflow.promptOrder = ordered.map(field => field.id)
   const orders = Object.fromEntries(config.workflows.filter(item => item.promptOrder)
     .map(item => [item.id, item.promptOrder]))
   reportSave(savePromptOrders(orders))
 }
-const operations = [{id:'inputs',title:'图片输入',icon:'image',hint:'原图、多图参考与遮罩',empty:'当前功能无需上传图片。'}, {id:'prompts',title:'提示词输入',icon:'scroll',hint:'描述你想要的画面',empty:'当前功能沿用工作流内置提示。'}, {id:'sampling',title:'采样设置',icon:'gear',hint:'控制随机性、步数与画面生成',empty:'当前功能沿用工作流内置采样。'}]
+const operations = [{id:'inputs',title:'图片输入',icon:'image',hint:'原图、多图参考与遮罩',empty:'当前没有常用图片节点。'}, {id:'prompts',title:'提示词输入',icon:'scroll',hint:'描述你想要的画面',empty:'当前没有常用提示词节点。'}, {id:'sampling',title:'采样设置',icon:'gear',hint:'控制随机性、步数与画面生成',empty:'当前没有常用采样节点。'}, {id:'custom',title:'常用节点',icon:'gear',hint:'从高级设置提取的节点'}]
 const selectedTask = computed(() => tasks.value.find(task => task.id === selectedTaskId.value))
 const pageTitle = computed(() => ({ assemble: '装配工作流', workbench: active.value?.name || '工作流工坊', history: selectedTask.value ? '作品详情' : '历史图鉴', settings: '旅途设置', about: '关于拉图', updates: '更新手札' })[page.value])
 const filteredTasks = computed(() => tasks.value.filter(task => {
@@ -142,8 +263,8 @@ function flushWorkbench() {
   if (saveTimer === undefined) return
   clearTimeout(saveTimer)
   saveTimer = undefined
-  const modules = Object.fromEntries(config.workflows.filter(workflow => workflow.runtime)
-    .map(workflow => [workflow.id, { runtime: workflow.runtime, branchNames: workflow.branchNames }]))
+  const modules = Object.fromEntries(config.workflows.filter(workflow => workflow.runtime || workflow.nodePlacement || workflow.canvasPositions)
+    .map(workflow => [workflow.id, { runtime: workflow.runtime, branchNames: workflow.branchNames, nodePlacement: workflow.nodePlacement, canvasPositions: workflow.canvasPositions }]))
   return reportSave(saveWorkbenchState({ revision: config.workbenchRevision || '', drafts: config.drafts, modules }))
 }
 function deferredSave() {
@@ -157,11 +278,13 @@ function setValue(field, value) {
   draft[field.id] = value
   deferredSave()
 }
-function go(target) {
+function go(target, view = 'choose') {
+  if (batchSaving.value) return
   tap()
   if (target === 'workbench' && !active.value) { notify('先装配一个工作流，再开始创作'); target = 'assemble' }
   advancedOpen.value = false; promptOrdering.value = false
-  page.value = target; selectedTaskId.value = ''; draft.value = null
+  canvasPath.value = []; changeWorkbench(view)
+  page.value = target; selectedTaskId.value = ''; closeAssembly()
   location.hash = target
   nextTick(() => window.scrollTo({ top: 0, left: 0, behavior: 'instant' }))
 }
@@ -171,18 +294,97 @@ function back() {
   if (confirmRelease.value) { confirmRelease.value = false; return }
   if (confirmRemove.value) { confirmRemove.value = null; return }
   if (selectedTaskId.value) { selectedTaskId.value = ''; return }
-  if (draft.value) { draft.value = null; return }
+  if (draft.value) { closeAssembly(); return }
+  if (page.value === 'workbench') {
+    if (canvasNode.value) { canvasNode.value = null; return }
+    if (canvasProgressOpen.value) { canvasProgressOpen.value = false; return }
+    if (canvasFullscreen.value) { setCanvasFullscreen(false); return }
+    if (workbenchView.value === 'canvas' && canvasPath.value.length) { canvasPath.value = canvasPath.value.slice(0, -1); return }
+    if (workbenchView.value !== 'choose') { changeWorkbench('choose'); return }
+  }
   if (page.value !== 'home') go('home')
   else exitOpen.value = true
 }
+function closeAssembly() {
+  if (batchSaving.value) return
+  batch.value = null
+  draft.value = null
+}
+function freshWorkflow(provider, name) {
+  return {
+    id: uid(), name, provider, address: '', fields: [], graph: null, warnings: [], missing: [],
+    connection: 'unchecked', updatedAt: Date.now(),
+  }
+}
 function newWorkflow(provider = 'comfy') {
-  pairingInput.value=''
-  const remote=provider==='remote'
-  if(remote)provider='comfy'
-  draft.value = { id: uid(), name: provider === 'comfy' ? '我的 ComfyUI 工作流' : 'Runway 动作迁移', provider, address: provider === 'runway' ? localStorage.getItem('actTwoBackendUrl') || '' : '', fields: provider === 'runway' ? copy(runwayFields) : [], graph: null, warnings: [], missing: [], connection: 'unchecked', updatedAt: Date.now() }
-  if(remote)Object.assign(draft.value,{remote:true,name:'我的远程 ComfyUI 工作流'})
-  if (provider === 'runninghub') Object.assign(draft.value, { name: '我的 RunningHub 工作流', address: RUNNINGHUB_ORIGIN, workflowId: '', outputId: '', branchNames: {}, instanceType: 'default' })
+  pairingInput.value = ''
+  const remote = provider === 'remote'
+  if (remote) provider = 'comfy'
+  const workflow = freshWorkflow(provider, remote ? '我的远程 ComfyUI 工作流' : '我的 ComfyUI 工作流')
+  if (remote) workflow.remote = true
+  if (provider === 'runway') Object.assign(workflow, {
+    name: 'Runway 动作迁移', fields: copy(runwayFields), address: localStorage.getItem('actTwoBackendUrl') || '',
+  })
+  if (provider === 'runninghub') Object.assign(workflow, {
+    name: '我的 RunningHub 工作流', address: RUNNINGHUB_ORIGIN, workflowId: '', outputId: '', branchNames: {}, instanceType: 'default',
+  })
+  draft.value = workflow
   tap()
+}
+function openBatch() {
+  overwriteBatch.value = false
+  batch.value = { api: { entries: [], errors: [] }, canvas: { entries: [], errors: [] } }
+  const hasRemote = config.pairedAddresses.length || config.workflows.some(item => item.remote || item.remoteAddress)
+  newWorkflow(hasRemote ? 'remote' : 'comfy')
+}
+async function selectBatchFiles(event, kind) {
+  const files = Array.from(event.target.files || [])
+  event.target.value = ''
+  const current = batch.value
+  if (!files.length || !current || importing.value || batchSaving.value) return
+  importing.value = true
+  try {
+    const result = await readWorkflowBatch(files, kind)
+    if (batch.value === current) batch.value = { ...current, [kind]: result }
+  } finally { importing.value = false }
+}
+async function saveBatch() {
+  if (importing.value || batchSaving.value || clearingPairing.value || !batchCount.value) return
+  batchSaving.value = true
+  try {
+    const defaultConnection = draft.value
+    await prepareRemote(defaultConnection)
+    if (defaultConnection.address) normalizeWorkflow(defaultConnection)
+    const imported = new Map()
+    for (const row of batchPlan.value) {
+      if (row.issue) continue
+      const workflow = row.existing ? copy(row.existing) : freshWorkflow('comfy', row.name)
+      if (!workflow.address && (defaultConnection.address || !row.existing)) {
+        workflow.remote = Boolean(defaultConnection.remote)
+        workflow.address = defaultConnection.address
+        workflow.connection = 'unchecked'
+      }
+      if (row.canvas) workflow.canvas = row.canvas
+      if (row.graph) installGraph(workflow, row.graph)
+      else rebuild(workflow)
+      workflow.updatedAt = Date.now()
+      imported.set(workflow.id, workflow)
+    }
+    const workflows = config.workflows.map(workflow => imported.get(workflow.id) || workflow)
+    const existingIds = new Set(config.workflows.map(workflow => workflow.id))
+    workflows.push(...[...imported.values()].filter(workflow => !existingIds.has(workflow.id)))
+    const count = imported.size
+    const workbenchRevision = uid()
+    await saveConfig({ ...config, workflows, workbenchRevision })
+    Object.assign(config, { workflows, workbenchRevision })
+    for (const id of imported.keys()) quickSwitchFiles.delete(id)
+    storageError.value = ''
+    batchSaving.value = false
+    closeAssembly()
+    notify('已导入 ' + count + ' 个工作流')
+  } catch (error) {
+    notify(error.message || '工作流保存失败')
+  } finally { batchSaving.value = false }
 }
 async function saveKey(quiet = false) {
   await setRunningHubKey(apiKeyInput.value)
@@ -200,13 +402,60 @@ function switchConnection(workflow,remote){
   else{workflow.remoteAddress=workflow.address;workflow.address=workflow.localAddress||'';workflow.remote=false}
   workflow.connection='unchecked'
 }
-async function prepareRemote(workflow){
-  if(workflow.remote && pairingInput.value.trim()){
-    workflow.address=await saveRemotePairing(pairingInput.value);dropPeer(workflow.address);pairingInput.value='';workflow.connection='unchecked'
+async function refreshPairedComputers(workflow, autoSelect = false) {
+  const scan=++pairingScan
+  if (!workflow?.remote) { pairedComputers.value=[]; return }
+  const candidates = config.workflows.flatMap(item => [item.remote ? item.address : null, item.remoteAddress])
+  const saved=await savedRemoteAddresses([...config.pairedAddresses, ...candidates, workflow.address])
+  if (scan!==pairingScan || draft.value!==workflow || !workflow.remote) return
+  pairedComputers.value=saved
+  if (autoSelect && !workflow.address && !pairingInput.value && saved.length===1) usePairing(workflow,saved[0])
+  const discovered=saved.filter(address => !config.pairedAddresses.includes(address))
+  if (discovered.length) {
+    config.pairedAddresses.push(...discovered)
+    await persist()
   }
 }
+watch(() => draft.value?.remote ? draft.value : null, workflow => {
+  pairedComputers.value=[]
+  void refreshPairedComputers(workflow, true)
+})
+function usePairing(workflow,address) {
+  if (workflow.address===address) return
+  pairingInput.value=''
+  workflow.address=address
+  workflow.connection='unchecked'
+}
+async function prepareRemote(workflow){
+  if (!workflow.remote || !pairingInput.value.trim()) return
+  const address=await saveRemotePairing(pairingInput.value)
+  dropPeer(address)
+  workflow.address=address
+  pairingInput.value=''
+  workflow.connection='unchecked'
+  if (!config.pairedAddresses.includes(address)) {
+    config.pairedAddresses.push(address)
+    await persist()
+  }
+  await refreshPairedComputers(workflow)
+}
 async function unpairRemote(workflow){
-  try{await removeRemotePairing(workflow.address);dropPeer(workflow.address);workflow.connection='unchecked';notify('本机配对已清除，请重新填写配对信息')}catch(error){notify(error.message)}
+  const address=workflow.address
+  if (clearingPairing.value) return
+  clearingPairing.value=true
+  try {
+    await removeRemotePairing(address)
+    dropPeer(address)
+    config.pairedAddresses=config.pairedAddresses.filter(item=>item!==address)
+    for (const item of config.workflows) {
+      if (item.remote && item.address===address) item.connection='unchecked'
+    }
+    if (workflow.address===address) usePairing(workflow,'')
+    await persist()
+    await refreshPairedComputers(workflow)
+    notify('已清除这台电脑在本机的配对')
+  } catch(error) { notify(error.message) }
+  finally { clearingPairing.value=false }
 }
 function normalizeWorkflow(workflow) {
   if (workflow.provider === 'runninghub') {
@@ -218,6 +467,10 @@ function normalizeWorkflow(workflow) {
 function installGraph(workflow, graph) {
   const old = workflow.graph
   if (old && workflow.runtime) workflow.runtime.nodeModes = Object.fromEntries(Object.entries(workflow.runtime.nodeModes || {}).filter(([id]) => old[id]?.class_type === graph[id]?.class_type))
+  if (old && workflow.nodePlacement) {
+    workflow.nodePlacement = Object.fromEntries(Object.entries(workflow.nodePlacement)
+      .filter(([id]) => graph[id] && old[id]?.class_type === graph[id].class_type))
+  }
   workflow.graph = graph
   rebuild(workflow)
   workflow.connection = 'unchecked'
@@ -231,10 +484,6 @@ function rebuild(workflow) {
   const roots = runtimeOutputs(workflow.graph, nodeCatalog(workflow.graph, workflow.objectInfo), workflow.canvas).map(m => m.id)
   workflow.runtime ||= { outputs: workflow.outputId ? [workflow.outputId] : workflow.provider === 'comfy' ? roots : [], nodeModes: {} }
   workflow.runtime.outputs = workflow.runtime.outputs.filter(id => roots.includes(id)); workflow.runtime.nodeModes ||= {}
-  for (const [id, metadata] of Object.entries(workflow.canvas?.nodes || {})) if (workflow.graph[id] && !workflow.runtime.nodeModes[id]) {
-    if (metadata.mode === 4) workflow.runtime.nodeModes[id] = 'bypass'
-    if (metadata.mode === 2) workflow.runtime.nodeModes[id] = 'muted'
-  }
 }
 function activateModule(id) { if (busy.value) return; active.value.runtime.outputs = [id]; deferredSave(); tap() }
 function toggleModule(id, enabled) {
@@ -259,8 +508,11 @@ async function importDefinitions(event, canvas = false) {
   try {
     if (file.size > 20 * 1024 * 1024) throw new Error('控件定义文件超过 20 MB')
     const raw = JSON.parse(await file.text())
-    if (canvas) workflow.canvas = parseCanvasMetadata(raw)
-    else {
+    if (canvas) {
+      const layout = parseCanvasMetadata(raw)
+      if (workflow.graph && !compatibleCanvas(workflow.graph, layout)) throw new Error('画布与当前 API 文件的节点不匹配，请选择同一个工作流的普通画布 JSON')
+      workflow.canvas = layout
+    } else {
       const info = raw.object_info || raw.objectInfo || raw
       if (!Object.values(info).some(v => v?.input)) throw new Error('请选择服务端 object_info 节点定义 JSON')
       const classes = new Set(Object.values(workflow.graph || {}).map(n => n.class_type)); classes.add('LoadImage'); classes.add('LoadImageMask')
@@ -279,17 +531,46 @@ function selectOutput() {
 }
 function edit(workflow) { pairingInput.value='';draft.value = copy(workflow); tap() }
 async function importGraph(event) {
-  const file = event.target.files?.[0]
-  if (!file || !draft.value) return
+  const file = event.target.files?.[0], original = draft.value
+  if (!file || !original) return
   importing.value = true
   try {
-    if (file.size > 4 * 1024 * 1024) throw new Error('工作流 JSON 超过 4 MB')
-    installGraph(draft.value, parseWorkflow(await file.text()))
-    draft.value.name = file.name.replace(/\.json$/i, '')
-    notify('已识别 ' + Object.keys(draft.value.graph).length + ' 个节点' + (draft.value.provider === 'runninghub' && !draft.value.outputId ? '，请先选择一个输出分支' : '，已装配输入字段'))
+    const { name, kind, data } = await readWorkflowFile(file)
+    if (draft.value !== original) return
+    let workflow = original
+    const replacing = config.workflows.some(item => item.id === workflow.id)
+    if (kind === 'canvas') {
+      const canvas = data
+      if (!replacing && !workflow.graph) {
+        const matches = config.workflows.filter(item => item.provider === workflow.provider && item.graph
+          && normalizedWorkflowName(item.name) === normalizedWorkflowName(name) && compatibleCanvas(item.graph, canvas))
+        if (matches.length === 1) workflow = draft.value = copy(matches[0])
+      }
+      if (workflow.graph && !compatibleCanvas(workflow.graph, canvas)) throw new Error('画布与当前 API 文件的节点不匹配，请选择同一个工作流的文件')
+      workflow.canvas = canvas
+      if (!workflow.graph && !replacing) workflow.name = name
+      rebuild(workflow)
+      notify(workflow.graph ? '已将原始布局接入同一个工作流' : '已读取画布，可以直接进入预览')
+    } else {
+      const graph = data
+      if (!replacing && !workflow.canvas) {
+        const matches = config.workflows.filter(item => item.provider === workflow.provider && !item.graph && item.canvas
+          && normalizedWorkflowName(item.name) === normalizedWorkflowName(name) && compatibleCanvas(graph, item.canvas))
+        if (matches.length === 1) {
+          const address = workflow.address, remote = workflow.remote
+          workflow = draft.value = copy(matches[0])
+          if (address) { workflow.address = address; workflow.remote = remote }
+        }
+      }
+      if (workflow.canvas && !compatibleCanvas(graph, workflow.canvas)) throw new Error('API 文件与当前画布的节点不匹配，请选择同一个工作流的 API JSON')
+      installGraph(workflow, graph)
+      if (!replacing && !workflow.canvas) workflow.name = name
+      notify('已识别 ' + Object.keys(graph).length + ' 个节点，已装配输入字段')
+    }
   } catch (error) { notify(error.message) } finally { importing.value = false; event.target.value = '' }
 }
 async function test(workflow) {
+  if (testing.value || clearingPairing.value) return
   testing.value = true
   try {
     await prepareRemote(workflow)
@@ -311,19 +592,22 @@ async function test(workflow) {
   finally { testing.value = false; if (!draft.value) await persist() }
 }
 async function saveWorkflow(equip = true) {
+  if (clearingPairing.value) return
   if (testing.value || importing.value) return notify('请等待工作流读取完成后再保存')
   try {
     const workflow = draft.value
+    const canvasPreview = workflow.provider === 'comfy' && workflow.canvas && !workflow.graph
     await prepareRemote(workflow)
-    normalizeWorkflow(workflow)
+    if (!canvasPreview || workflow.address) normalizeWorkflow(workflow)
     if (workflow.provider === 'runninghub') {
       if (!workflow.graph) throw new Error('请导入 API JSON 或点击读取云端工作流')
       if (apiKeyInput.value.trim()) await saveKey(true)
     }
     if (!workflow.name.trim()) throw new Error('请输入工作流名称')
-    if (workflow.provider === 'comfy' && !workflow.graph) throw new Error('请先导入 API 格式工作流')
+    if (workflow.provider === 'comfy' && !workflow.graph && !workflow.canvas) throw new Error('请先导入画布或 API 工作流')
     if (workflow.address !== workflow.checkedAddress) workflow.connection = 'unchecked'
     workflow.updatedAt = Date.now()
+    quickSwitchFiles.delete(workflow.id)
     const index = config.workflows.findIndex(item => item.id === workflow.id)
     if (index < 0) config.workflows.push(copy(workflow))
     else config.workflows.splice(index, 1, copy(workflow))
@@ -333,12 +617,29 @@ async function saveWorkflow(equip = true) {
     if (equip) go('home')
   } catch (error) { notify(error.message) }
 }
+async function switchWorkflow(workflow) {
+  if (busy.value || releasing.value || switchingWorkflow.value || workflow.id === config.activeId) return
+  switchingWorkflow.value = true
+  const currentId = config.activeId
+  if (Object.keys(files).length) quickSwitchFiles.set(currentId, { ...files })
+  else quickSwitchFiles.delete(currentId)
+  config.activeId = workflow.id
+  canvasPath.value = []
+  changeWorkbench('choose')
+  tap()
+  const saving = persist()
+  await nextTick()
+  Object.assign(files, quickSwitchFiles.get(workflow.id))
+  quickSwitchFiles.delete(workflow.id)
+  try { await saving } finally { switchingWorkflow.value = false }
+}
 async function equip(workflow) { config.activeId = workflow.id; await persist(); tap(); notify('已装配「' + workflow.name + '」') }
 async function duplicate(workflow) { pairingInput.value='';draft.value = { ...copy(workflow), id: uid(), name: workflow.name + ' · 副本' } }
 async function deleteWorkflow(workflow) {
   config.workflows = config.workflows.filter(item => item.id !== workflow.id)
   if (config.activeId === workflow.id) config.activeId = ''
   delete config.drafts[workflow.id]
+  quickSwitchFiles.delete(workflow.id)
   await persist(); confirmRemove.value = null; notify('已移除本地配置，历史任务仍保留')
 }
 watch(() => config.activeId + ':' + (active.value?.updatedAt || ''), () => {
@@ -369,6 +670,7 @@ async function patch(task, change) {
 }
 async function generate() {
   if (busy.value || releasing.value || !active.value) return
+  if (active.value.provider !== 'runway' && !active.value.graph) return notify('请先为这个画布关联同一工作流的 API JSON')
   busy.value = true
   let task, phase = ''
   try {
@@ -404,11 +706,20 @@ async function generate() {
     }
     task = reactive({ id: uid(), remoteId: '', workflow, values: input, fileNames: Object.fromEntries(Object.entries(selectedFiles).filter(([,file]) => file).map(([id,file]) => [id,file.name])), status: 'UPLOADING', detail: '准备素材', outputs: [], favorite: false, createdAt: Date.now(), updatedAt: Date.now(), progress: null })
     await saveTask(copy(task)); tasks.value.unshift(task)
-    const submitted = await submitTask(workflow, input, selectedFiles, update => { phase = update.status || phase; patch(task, update) })
+    if (workflow.provider === 'comfy' && !workflow.remote) {
+      const taskId = task.id
+      const close = watchComfyExecution(workflow, taskId, event => {
+        if (event) liveExecution[taskId] = event
+        else delete liveExecution[taskId]
+      })
+      executionWatchers.set(taskId, close)
+    }
+    const submitted = await submitTask(workflow, input, selectedFiles, update => { phase = update.status || phase; patch(task, update) }, task.id)
     await patch(task, { remoteId: submitted.remoteId, values: submitted.values, status: 'SUBMITTED', detail: submitted.detail, progress: null })
     notify('任务已提交，可以在历史图鉴查看')
     pollAll()
   } catch (error) {
+    if (task) stopExecutionWatch(task.id)
     if (task) await patch(task, { status: phase === 'SUBMITTING' ? 'REVIEW' : 'FAILED', detail: error.message + (phase === 'SUBMITTING' ? '。请先核对服务端队列，不会自动重试提交。' : ''), progress: null })
     notify(error.message)
   } finally { busy.value = false }
@@ -425,9 +736,13 @@ async function releaseResources() {
   } catch (error) { notify(error.message) }
   finally { releasing.value = false }
 }
+function stopExecutionWatch(id) {
+  executionWatchers.get(id)?.()
+  executionWatchers.delete(id)
+}
 async function refreshTask(task) {
   if (!task.remoteId) { notify(task.detail || '尚无服务端任务编号，请核对服务端后手动处理'); return }
-  try { await patch(task, await queryTask(copy(task))) }
+  try { await patch(task, await queryTask(copy(task))); if (TERMINAL.has(task.status)) stopExecutionWatch(task.id) }
   catch (error) { await patch(task, { detail: '查询暂时失败：' + error.message }) }
 }
 async function pollAll() {
@@ -439,7 +754,7 @@ async function pollAll() {
 }
 async function cancel(task) { try { await cancelTask(copy(task)); await patch(task, { status: 'CANCELED', detail: '已从服务端待执行队列移除' }); notify('排队任务已移除') } catch (error) { notify(error.message) } }
 async function favorite(task) { await patch(task, { favorite: !task.favorite }); tap() }
-function openTask(task) { page.value = 'history'; selectedTaskId.value = task.id; nextTick(() => window.scrollTo({ top: 0, behavior: 'instant' })); tap() }
+function openTask(task) { setCanvasFullscreen(false); canvasProgressOpen.value = false; page.value = 'history'; selectedTaskId.value = task.id; nextTick(() => window.scrollTo({ top: 0, behavior: 'instant' })); tap() }
 async function reuse(task) {
   let workflow = config.workflows.find(item => item.id === task.workflow.id)
   if (!workflow) { workflow = copy(task.workflow); config.workflows.push(workflow) }
@@ -450,7 +765,7 @@ async function reuse(task) {
   await persist()
   Object.keys(values).forEach(key => delete values[key]); Object.assign(values, defaults(workflow.fields), config.drafts[workflow.id])
   Object.keys(files).forEach(key => delete files[key])
-  go('workbench')
+  go('workbench', 'modules')
   notify('已带回参数。请核对素材后手动提交，不会自动生成。')
 }
 async function removeRecord(task) {
@@ -471,14 +786,14 @@ async function useAsInput(task, output) {
     notify('正在读取原文件…')
     const blob=await readOutputBlob(output)
     const file = new File([blob], output.filename || 'result', { type: blob.type || (output.kind === 'video' ? 'video/mp4' : 'image/png') })
-    go('workbench'); chooseFile(field, file); notify('已带入素材，提交时会上传到当前服务')
+    go('workbench', 'modules'); chooseFile(field, file); notify('已带入素材，提交时会上传到当前服务')
   } catch (error) { notify(error.message) }
 }
 function publicValues(task) {
   return task.workflow.fields.filter(field => field.enabled !== false).map(field => ({ label: field.label, value: /key|token|password|secret/i.test(field.name) ? '••••••' : (task.values[field.id] ?? field.default) }))
 }
 const date = value => new Date(value).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-function connectionLabel(workflow) { return workflow.connection === 'ready' && workflow.checkedAddress === workflow.address && (workflow.provider !== 'runninghub' || workflow.checkedWorkflowId === workflow.workflowId) ? '已连接' : workflow.connection === 'offline' ? '连接异常' : '待检查' }
+function connectionLabel(workflow) { return !workflow.address ? '未配置连接' : workflow.connection === 'ready' && workflow.checkedAddress === workflow.address && (workflow.provider !== 'runninghub' || workflow.checkedWorkflowId === workflow.workflowId) ? '已连接' : workflow.connection === 'offline' ? '连接异常' : '待检查' }
 async function clearCache() { await clearThumbs(); await clearNativeCache(); notify('预览与分享缓存已清理，任务记录保留') }
 async function exit() {
   await persist()
@@ -513,7 +828,7 @@ onMounted(async () => {
   } catch (error) { fatal.value = error.message || '本地数据加载失败'; loaded.value = true }
 })
 function itemStatus(task) { return task.status === 'UPLOADING' ? 'INTERRUPTED' : 'REVIEW' }
-onBeforeUnmount(() => { clearTimeout(pollTimer); flushWorkbench(); clearTimeout(toastTimer); document.removeEventListener('visibilitychange', visibility); backListener?.remove(); stateListener?.remove() })
+onBeforeUnmount(() => { setCanvasFullscreen(false); for (const id of executionWatchers.keys()) stopExecutionWatch(id); clearTimeout(pollTimer); flushWorkbench(); clearTimeout(toastTimer); document.removeEventListener('visibilitychange', visibility); backListener?.remove(); stateListener?.remove() })
 </script>
 
 <template>
@@ -538,71 +853,209 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); flushWorkbench(); clearTimeout(
         </div>
       </main>
       <div v-else class="interior-shell">
-        <header class="page-header"><button class="icon-button" aria-label="返回" @click="back"><GameIcon name="back" /></button><div><small>拉图 · 月夜工坊</small><h1>{{ pageTitle }}</h1></div><button class="icon-button" aria-label="返回主页" @click="go('home')"><GameIcon name="cat" /></button></header>
+        <header class="page-header" :inert="canvasFullscreen"><button class="icon-button" aria-label="返回" @click="back"><GameIcon name="back" /></button><div><small>拉图 · 月夜工坊</small><h1>{{ pageTitle }}</h1></div><button class="icon-button" aria-label="返回主页" @click="go('home')"><GameIcon name="cat" /></button></header>
         <main class="page-body">
           <div v-if="storageError" class="notice error" role="alert">{{ storageError }}</div>
           <template v-if="page === 'assemble'">
             <template v-if="!draft">
               <section class="intro"><GameIcon name="gear" :size="35" /><div><h2>为你的旅程装配工作流</h2><p>导入 ComfyUI API JSON，自动组成素材与参数界面。</p></div></section>
-              <div class="provider-choices"><button class="gold-button wide" @click="newWorkflow('comfy')"><GameIcon name="add" />导入 ComfyUI 工作流</button><button class="wood-button wide" @click="newWorkflow('remote')"><GameIcon name="wifi" />配对远程电脑</button><button class="wood-button wide" @click="newWorkflow('runninghub')"><GameIcon name="book" />接入 RunningHub 工作流</button></div>
+              <div class="provider-choices"><button class="gold-button wide" @click="newWorkflow('comfy')"><GameIcon name="add" />导入 ComfyUI 工作流</button><button class="wood-button wide" @click="openBatch"><GameIcon name="upload" />批量导入工作流</button><button class="wood-button wide" @click="newWorkflow('remote')"><GameIcon name="wifi" />配对远程电脑</button><button class="wood-button wide" @click="newWorkflow('runninghub')"><GameIcon name="book" />接入 RunningHub 工作流</button></div>
               <div v-if="!config.workflows.length" class="empty-state"><GameIcon name="cat" :size="48" /><h3>工匠猫正在等你</h3><p>准备好 API 格式工作流与服务地址，开始第一次装配。</p></div>
               <article v-for="workflow in config.workflows" :key="workflow.id" class="parchment workflow-card" :class="{ selected: config.activeId === workflow.id }">
-                <div class="card-heading"><span class="seal"><GameIcon :name="workflow.provider === 'comfy' ? 'gear' : 'play'" /></span><div><h3>{{ workflow.name }}</h3><small>{{ providerName(workflow) }} · {{ workflow.fields.length }} 个输入</small></div><span v-if="config.activeId === workflow.id" class="badge">已装配</span></div>
+                <div class="card-heading"><span class="seal"><GameIcon :name="workflow.provider === 'comfy' ? 'gear' : 'play'" /></span><div><h3>{{ workflow.name }}</h3><small>{{ providerName(workflow) }} · {{ workflow.canvas && !workflow.graph ? '画布预览' : workflow.fields.length + ' 个输入' }}</small></div><span v-if="config.activeId === workflow.id" class="badge">当前使用</span></div>
+                <WorkflowFiles v-if="workflow.provider === 'comfy'" :has-api="Boolean(workflow.graph)" :has-canvas="Boolean(workflow.canvas)" />
                 <p class="connection"><i :class="connectionLabel(workflow) === '已连接' ? 'online' : ''"></i>{{ connectionLabel(workflow) }}<span>{{ workflow.address }}</span></p>
                 <div class="button-row"><button class="gold-button small" @click="equip(workflow)">{{ config.activeId === workflow.id ? '当前装配' : '装配' }}</button><button class="wood-button small" @click="edit(workflow)">编辑</button><button class="icon-button" aria-label="复制工作流配置" @click="duplicate(workflow)"><GameIcon name="edit" :size="18" /></button><button class="icon-button danger" aria-label="移除工作流配置" @click="confirmRemove = { type: 'workflow', item: workflow }"><GameIcon name="trash" :size="18" /></button></div>
               </article>
               <details class="parchment"><summary>其他已支持模块</summary><p class="muted">原有 Runway 动作迁移继续可用，需配置持有密钥的后端。</p><button class="wood-button" @click="newWorkflow('runway')">添加 Runway 模块</button><p class="muted">ComfyUI 原生接口可连接本地电脑或自建云服务器；RunningHub 使用独立的平台 API。</p></details>
             </template>
             <section v-else class="parchment editor">
-              <div class="section-heading"><h2>{{ draft.provider === 'runway' ? 'Runway 配置' : '工作流装配台' }}</h2><button class="text-button" @click="draft = null">返回列表</button></div>
-              <div class="field-group"><label for="workflow-name">工作流名称</label><input id="workflow-name" v-model="draft.name" maxlength="60" /></div>
-              <div v-if="draft.provider==='comfy'" class="field-group"><label for="connection-mode">连接方式</label><select id="connection-mode" :value="draft.remote?'remote':'direct'" :disabled="testing" @change="switchConnection(draft,$event.target.value==='remote')"><option value="direct">直接访问 · 局域网 / 云端</option><option value="remote">拉图远程电脑</option></select></div><div v-if="draft.provider !== 'runninghub' && !draft.remote" class="field-group"><label for="workflow-address">{{ draft.provider === 'comfy' ? 'ComfyUI 服务地址' : 'Runway 后端地址' }}</label><input id="workflow-address" v-model="draft.address" placeholder="例如 http://192.168.1.8:8188" inputmode="url" /><small>填写电脑局域网 IP 或云端域名。手机里的 127.0.0.1 指手机自身；电脑通常需开启局域网监听。</small></div>
-              <section v-if="draft.remote" class="branch-picker"><h3>拉图远程配对</h3><p class="muted">电脑端安装拉图连接组件，手机优先建立 P2P；直连失败自动使用 HTTPS 中继。手机无需 VPN。</p><div class="field-group"><label for="remote-pair">手机配对 JSON</label><input id="remote-pair" :disabled="testing" type="password" v-model="pairingInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴 phone-pairing.json 的完整内容"/><small>凭据保存在本机加密存储，不写入任务和工作流。</small></div><p v-if="draft.address" class="muted">已配置：{{ draft.address }}</p><button v-if="draft.address" class="text-button" @click="unpairRemote(draft)">清除本机配对</button><p class="muted">P2P 上传目标 500 MiB、原文件下载目标 2 GiB；中继仍限 30/32 MiB。实际容量受电脑端配置和存储影响；无公网中继地址时无法异地访问。</p></section>
+              <div class="section-heading"><h2>{{ batch ? '批量导入工作流' : draft.provider === 'runway' ? 'Runway 配置' : '工作流装配台' }}</h2><button class="text-button" :disabled="batchSaving" @click="closeAssembly">返回列表</button></div>
+              <template v-if="batch">
+                <p class="muted">把同一个工作流的两份 JSON 分别选入对应入口。名称一致且节点匹配时，会合并到同一张卡片。</p>
+                <div class="batch-pickers">
+                  <label v-for="(label, kind) in workflowFileKinds" :key="kind" class="workflow-import">
+                    <GameIcon :name="kind === 'api' ? 'book' : 'canvas'" :size="28" />
+                    <strong>{{ label }}</strong>
+                    <small>{{ batch[kind].entries.length || batch[kind].errors.length ? '已选 ' + (batch[kind].entries.length + batch[kind].errors.length) + ' 个文件 · 可重选' : '选择多个 JSON' }}</small>
+                    <input type="file" accept=".json,application/json" multiple :disabled="importing || batchSaving" :aria-label="'批量选择 ' + label" @change="selectBatchFiles($event, kind)" />
+                  </label>
+                </div>
+                <ul v-if="batch.api.errors.length || batch.canvas.errors.length" class="batch-errors" aria-label="文件读取问题">
+                  <li v-for="(error, index) in [...batch.api.errors, ...batch.canvas.errors]" :key="index"><strong>{{ error.fileName }}</strong><small>{{ error.message }}</small></li>
+                </ul>
+                <h3 class="batch-connection">批次默认连接</h3>
+                <p class="muted">新工作流可以共用一台电脑，也可以先导入再配置。已有条目沿用原连接。</p>
+              </template>
+              <template v-else>
+                <div class="field-group"><label for="workflow-name">工作流名称</label><input id="workflow-name" v-model="draft.name" maxlength="60" /></div>
+                <WorkflowFiles v-if="draft.provider === 'comfy'" :has-api="Boolean(draft.graph)" :has-canvas="Boolean(draft.canvas)" />
+              </template>
+              <div v-if="draft.provider==='comfy'" class="field-group"><label for="connection-mode">连接方式</label><select id="connection-mode" :value="draft.remote?'remote':'direct'" :disabled="testing || clearingPairing || batchSaving" @change="switchConnection(draft,$event.target.value==='remote')"><option value="direct">直接访问 · 局域网 / 云端</option><option value="remote">拉图远程电脑</option></select></div><div v-if="draft.provider !== 'runninghub' && !draft.remote" class="field-group"><label for="workflow-address">{{ draft.provider === 'comfy' ? 'ComfyUI 服务地址' : 'Runway 后端地址' }}</label><input id="workflow-address" v-model="draft.address" :disabled="batchSaving" placeholder="例如 http://192.168.1.8:8188" inputmode="url" /><small>填写电脑局域网 IP 或云端域名。手机里的 127.0.0.1 指手机自身；电脑通常需开启局域网监听。</small></div>
+              <section v-if="draft.remote" class="branch-picker">
+                <h3>拉图远程配对</h3>
+                <p class="muted">同一台电脑配对一次，可用于多个工作流。</p>
+                <div v-if="pairedComputers.length" class="field-group">
+                  <label for="paired-computer">已配对的电脑</label>
+                  <select id="paired-computer" :value="hasSavedPairing ? draft.address : ''" :disabled="testing || clearingPairing || batchSaving"
+                    @change="usePairing(draft, $event.target.value)">
+                    <option value="">选择电脑或粘贴新配对</option>
+                    <option v-for="address in pairedComputers" :key="address" :value="address">{{ pairingLabel(address) }}</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label for="remote-pair">手机配对 JSON</label>
+                  <input id="remote-pair" :disabled="testing || clearingPairing || batchSaving" type="password" v-model="pairingInput"
+                    autocomplete="off" autocapitalize="off" spellcheck="false"
+                    :placeholder="hasSavedPairing ? '已配对，可留空' : '粘贴 phone-pairing.json 的完整内容'"/>
+                  <small v-if="hasSavedPairing">已保存此电脑的配对，更新或导入工作流时可直接使用。</small>
+                  <small v-else>首次连接此电脑时填写。凭据保存在本机加密存储。</small>
+                </div>
+                <p v-if="draft.address" class="muted pairing-address">已配置：{{ draft.address }}</p>
+                <button v-if="hasSavedPairing && !batch" class="text-button" :disabled="testing || clearingPairing || batchSaving"
+                  @click="unpairRemote(draft)">清除这台电脑的本机配对</button>
+                <p v-if="!batch" class="muted">电脑端安装拉图连接组件。P2P 上传目标 500 MiB、原文件下载目标 2 GiB。HTTPS 中继仍限 30/32 MiB，实际容量受电脑端配置和存储影响。</p>
+              </section>
               <template v-if="draft.provider === 'runninghub'">
                 <p class="muted">RunningHub · 官方平台 API。保留完整工作流，在运行页控制执行路径。</p>
                 <div class="field-group"><label for="runninghub-workflow">工作流链接或 ID</label><input id="runninghub-workflow" v-model="draft.workflowId" inputmode="url" placeholder="https://www.runninghub.cn/workflow/数字ID" /><small>支持完整网页链接，自动去除来源参数。接口域名固定为 www.runninghub.cn。</small></div>
                 <div class="field-group"><label for="runninghub-key">RunningHub API Key</label><input id="runninghub-key" type="password" v-model="apiKeyInput" autocomplete="off" autocapitalize="off" spellcheck="false" @input="keySaved = false" placeholder="填写你自己的 API Key" /><small>{{ Capacitor.isNativePlatform() ? '使用 Android Keystore 加密保存；不会写入工作流和任务记录。' : '网页预览仅在当前会话保存密钥，刷新后需要重填。' }}</small><button class="text-button" @click="saveKeyButton">{{ keySaved ? '密钥已保存 · 更新密钥' : '保存密钥' }}</button></div>
                 <div class="field-group"><label for="runninghub-instance">运行规格</label><select id="runninghub-instance" v-model="draft.instanceType"><option value="default">标准 · 24G</option><option value="plus">Plus · 48G</option><option value="ultra">Ultra · 84G</option></select><small>规格影响平台用量；以你的账户可用规格和平台实际计费为准。</small></div>
               </template>
-              <label v-if="draft.provider !== 'runway'" class="workflow-import"><GameIcon name="upload" :size="28" /><strong>{{ importing ? '正在识别…' : draft.graph ? '更换 API 工作流文件' : '选择 API 格式 JSON' }}</strong><small>从 ComfyUI 导出 API 格式，不是普通画布 JSON</small><input type="file" accept=".json,application/json" :disabled="importing" aria-label="导入 API 工作流文件" @change="importGraph" /></label>
-              <section v-if="draft.graph" class="branch-picker"><h3>完整工作流已装配</h3><p class="muted">功能切换、模块启停和节点旁路统一放在运行页面。保存一份配置即可，不需要为每个功能复制工作流。</p></section>
-              <details v-if="draft.graph" class="parchment"><summary>控件与画布信息</summary><p class="muted">API JSON 通常不含完整选项和分组。服务端 object_info 提供类型/下拉/端口；普通画布 JSON 提供分组名称和端口信息，原执行图仍以 API JSON 为准。</p><button class="wood-button" :disabled="syncing" @click="syncDefinitions(draft)">{{ syncing ? '正在读取节点定义…' : '同步控件选项' }}</button><label class="metadata-import">导入节点定义<input type="file" accept=".json" aria-label="导入节点定义" @change="importDefinitions($event)" /></label><label class="metadata-import">补充画布分组信息<input type="file" accept=".json" aria-label="补充画布分组信息" @change="importDefinitions($event,true)" /></label></details>
-              <div v-if="draft.graph" class="assembly-stats"><span>{{ draft.nodeCount }}<small>节点</small></span><span>{{ draft.fields.filter(f => f.enabled !== false && ['image','video','audio'].includes(f.kind)).length }}<small>素材输入</small></span><span>{{ draft.fields.filter(f => f.enabled !== false && f.kind === 'textarea').length }}<small>文本输入</small></span><span>{{ draft.fields.length }}<small>输入字段</small></span></div>
-              <button class="wood-button wide" :disabled="testing || (draft.provider !== 'runninghub' && !draft.address && !(draft.remote && pairingInput))" @click="test(draft)"><GameIcon name="wifi" />{{ testing ? '正在连接与读取…' : draft.provider === 'runninghub' ? '验证密钥 · 读取云端工作流' : '测试连接 · 完善自动装配' }}</button>
-              <div v-for="warning in draft.warnings" :key="warning" class="notice">{{ warning }}</div>
-              <details v-if="draft.fields.length" class="field-mapping"><summary>调整界面模块（{{ draft.fields.length }}）</summary><p class="muted">常见节点已自动装配。特殊节点可更改模块类型和中文名；连接线保持不变。</p><div v-for="field in draft.fields" :key="field.id" class="mapping-row"><div><strong>{{ field.nodeTitle }}</strong><small>节点 {{ field.nodeId || '模块' }} · {{ field.name }}</small></div><input v-model="field.label" @change="field.customLabel = true" :aria-label="field.name + '显示名称'" /><select v-model="field.kind" :aria-label="field.name + '输入类型'" @change="field.customKind = true"><option v-for="kind in types" :key="kind" :value="kind">{{ ({ textarea:'提示词/多行文本',image:'图片上传',video:'视频上传',audio:'音频上传',number:'数值',select:'下拉选择',toggle:'开关',text:'单行文本' })[kind] }}</option></select><label class="check-label"><input type="checkbox" v-model="field.enabled" />启用字段</label><label class="check-label"><input type="checkbox" v-model="field.advanced" @change="field.customAdvanced = field.advanced" />高级参数</label></div></details>
-              <div class="button-row sticky-actions"><button class="wood-button" @click="saveWorkflow(false)">保存配置</button><button class="gold-button" :disabled="importing || testing" @click="saveWorkflow(true)"><GameIcon name="check" />保存并装配</button></div>
+              <template v-if="batch">
+                <section v-if="batchPlan.length" class="batch-review" aria-label="导入预览">
+                  <label class="check-label batch-overwrite"><input v-model="overwriteBatch" type="checkbox" :disabled="batchSaving" />覆盖已有条目的同名版本</label>
+                  <article v-for="row in batchPlan" :key="row.key" class="batch-row">
+                    <strong>{{ row.name }}</strong>
+                    <small>{{ row.files.join(' · ') }}</small>
+                    <p v-if="row.issue" class="batch-issue">{{ row.issue }}</p>
+                    <template v-else>
+                      <WorkflowFiles :has-api="row.hasApi" :has-canvas="row.hasCanvas" />
+                      <small>{{ row.replaces ? '更新已有版本' : row.existing ? '补充到已有条目' : '新建条目' }}</small>
+                    </template>
+                  </article>
+                </section>
+                <div class="button-row">
+                  <button class="gold-button" :disabled="!batchCount || importing || batchSaving || clearingPairing" @click="saveBatch">
+                    <GameIcon name="check" />{{ batchSaving ? '正在保存…' : importing ? '正在识别…' : '导入 ' + batchCount + ' 个工作流' }}
+                  </button>
+                </div>
+              </template>
+              <template v-else>
+                <label v-if="draft.provider !== 'runway'" class="workflow-import"><GameIcon name="upload" :size="28" /><strong>{{ importing ? '正在识别…' : draft.graph ? '导入画布或更新 API 文件' : '导入 ComfyUI 工作流 JSON' }}</strong><small>普通画布保留节点布局。API 格式用于装配参数和运行。</small><input type="file" accept=".json,application/json" :disabled="importing" aria-label="导入工作流文件" @change="importGraph" /></label>
+                <section v-if="draft.graph" class="branch-picker"><h3>完整工作流已装配</h3><p class="muted">功能切换、模块启停和节点旁路统一放在运行页面。保存一份配置即可，不需要为每个功能复制工作流。</p></section>
+                <p v-if="draft.canvas && !draft.graph" class="notice">原始画布已读取，可保存后预览。导入同一工作流的 API JSON 即可操作参数和提交。</p>
+                <details v-if="draft.graph" class="parchment"><summary>控件与画布信息</summary><p class="muted">API JSON 通常不含完整选项和分组。服务端 object_info 提供类型/下拉/端口；普通画布 JSON 提供分组名称和端口信息，原执行图仍以 API JSON 为准。</p><button class="wood-button" :disabled="syncing" @click="syncDefinitions(draft)">{{ syncing ? '正在读取节点定义…' : '同步控件选项' }}</button><label class="metadata-import">导入节点定义<input type="file" accept=".json" aria-label="导入节点定义" @change="importDefinitions($event)" /></label><label class="metadata-import">补充画布分组信息<input type="file" accept=".json" aria-label="补充画布分组信息" @change="importDefinitions($event,true)" /></label></details>
+                <div v-if="draft.graph" class="assembly-stats"><span>{{ draft.nodeCount }}<small>节点</small></span><span>{{ draft.fields.filter(f => f.enabled !== false && ['image','video','audio'].includes(f.kind)).length }}<small>素材输入</small></span><span>{{ draft.fields.filter(f => f.enabled !== false && f.kind === 'textarea').length }}<small>文本输入</small></span><span>{{ draft.fields.length }}<small>输入字段</small></span></div>
+                <button class="wood-button wide" :disabled="testing || clearingPairing || (draft.provider !== 'runninghub' && !draft.address && !(draft.remote && pairingInput))" @click="test(draft)"><GameIcon name="wifi" />{{ testing ? '正在连接与读取…' : draft.provider === 'runninghub' ? '验证密钥 · 读取云端工作流' : '测试连接 · 完善自动装配' }}</button>
+                <div v-for="warning in draft.warnings" :key="warning" class="notice">{{ warning }}</div>
+                <details v-if="draft.fields.length" class="field-mapping"><summary>调整界面模块（{{ draft.fields.length }}）</summary><p class="muted">常见节点已自动装配。特殊节点可更改模块类型和中文名；连接线保持不变。</p><div v-for="field in draft.fields" :key="field.id" class="mapping-row"><div><strong>{{ field.nodeTitle }}</strong><small>节点 {{ field.nodeId || '模块' }} · {{ field.name }}</small></div><input v-model="field.label" @change="field.customLabel = true" :aria-label="field.name + '显示名称'" /><select v-model="field.kind" :aria-label="field.name + '输入类型'" @change="field.customKind = true"><option v-for="kind in types" :key="kind" :value="kind">{{ ({ textarea:'提示词/多行文本',image:'图片上传',video:'视频上传',audio:'音频上传',number:'数值',select:'下拉选择',toggle:'开关',text:'单行文本' })[kind] }}</option></select><label class="check-label"><input type="checkbox" v-model="field.enabled" />启用字段</label><label class="check-label"><input type="checkbox" v-model="field.advanced" @change="field.customAdvanced = field.advanced" />高级参数</label></div></details>
+                <div class="button-row sticky-actions"><button class="wood-button" :disabled="clearingPairing" @click="saveWorkflow(false)">保存配置</button><button class="gold-button" :disabled="importing || testing || clearingPairing" @click="saveWorkflow(true)"><GameIcon name="check" />保存并装配</button></div>
+              </template>
             </section>
           </template>
 
           <template v-else-if="page === 'workbench'">
             <template v-if="active">
-              <section class="intro"><GameIcon name="book" :size="35" /><div><h2>{{ active.name }}</h2><p>{{ providerName(active) }} · {{ active.remote ? remoteRoute(active.address) : "一份工作流，自由切换执行模块" }}</p></div><button class="icon-button" aria-label="编辑当前工作流" @click="edit(active); page = 'assemble'"><GameIcon name="gear" /></button></section>
-              <section v-if="active.runtime" class="parchment runtime-panel"><div class="section-heading"><div><h3>运行模块</h3><small>点击道具切换功能；勾选可组合输出。切换保留参数和已选素材。</small></div><GameIcon name="gear" /></div>
+              <section class="intro" :inert="canvasFullscreen"><GameIcon name="book" :size="35" /><div><h2>{{ active.name }}</h2><p>{{ providerName(active) }} · {{ active.remote && active.address ? remoteRoute(active.address) : '一份工作流，两种界面' }}</p></div><button class="icon-button" aria-label="编辑当前工作流" @click="edit(active); advancedOpen = false; page = 'assemble'"><GameIcon name="gear" /></button></section>
+              <WorkflowFiles v-if="workbenchView === 'choose' && active.provider === 'comfy'" :has-api="Boolean(active.graph)" :has-canvas="Boolean(active.canvas)" />
+              <nav :inert="canvasFullscreen" class="workbench-views" :class="{ 'view-chooser': workbenchView === 'choose' }" aria-label="工作流界面">
+                <button type="button" class="wood-button" :aria-pressed="workbenchView === 'canvas'" :disabled="!canOpenCanvas" @click="changeWorkbench('canvas')">
+                  <GameIcon name="canvas" />进入画布
+                </button>
+                <button type="button" class="wood-button" :aria-pressed="workbenchView === 'modules'" @click="changeWorkbench('modules')">
+                  <GameIcon name="gear" />进入模块化
+                </button>
+              </nav>
+              <section v-if="workbenchView === 'choose' && switchableWorkflows.length" class="workflow-switcher" aria-label="工作流快捷切换">
+                <h3>切换工作流</h3>
+                <div class="workflow-switch-grid">
+                  <button v-for="workflow in switchableWorkflows" :key="workflow.id" type="button"
+                    class="wood-button workflow-switch-card" :disabled="busy || releasing || switchingWorkflow" @click="switchWorkflow(workflow)">
+                    <GameIcon name="book" :size="22" />
+                    <span><strong>{{ workflow.name }}</strong><small>{{ providerName(workflow) }}</small></span>
+                  </button>
+                </div>
+              </section>
+              <section v-if="workbenchView === 'modules' && active.runtime" class="parchment runtime-panel"><div class="section-heading"><div><h3>运行模块</h3><small>点击道具切换功能；勾选可组合输出。切换保留参数和已选素材。</small></div><GameIcon name="gear" /></div>
                 <div class="module-rack"><article v-for="module in modules" :key="module.id" :data-output-id="module.id" class="module-item" :class="{selected:active.runtime.outputs.includes(module.id)}"><button :disabled="busy" :aria-label="'切换模块 ' + (active.branchNames[module.id] || module.label)" :aria-pressed="active.runtime.outputs.includes(module.id)" @click="activateModule(module.id)"><span class="module-prop"><GameIcon name="book" :size="32" /></span><strong>{{ active.branchNames[module.id] || module.label }}</strong><small>{{ active.runtime.outputs.includes(module.id) ? '已启用' : '已停用' }}</small></button><label class="check-label"><input type="checkbox" :aria-label="'启用输出 ' + module.id" :checked="active.runtime.outputs.includes(module.id)" :disabled="busy" @change="toggleModule(module.id,$event.target.checked)" />参与运行</label></article></div>
                 <details><summary>模块命名</summary><div v-for="module in modules" :key="'name-'+module.id" class="field-group"><label :for="'module-name-'+module.id">{{ module.label }}</label><input :id="'module-name-'+module.id" v-model="active.branchNames[module.id]" :disabled="busy" placeholder="模块显示名称" @change="deferredSave" /></div></details>
                 <p v-if="projection.error" class="notice" role="alert">{{ projection.error }}</p>
                 <button class="text-button" :disabled="syncing || busy" @click="syncDefinitions()">{{ syncing ? '正在同步…' : '同步控件选项' }}</button>
               </section>
-              <section v-if="active.provider === 'runninghub'" class="parchment"><div class="field-group"><label for="workbench-key">RunningHub API Key</label><input id="workbench-key" type="password" v-model="apiKeyInput" autocomplete="off" autocapitalize="off" spellcheck="false" @input="keySaved = false" placeholder="填写你自己的 API Key" /><small>{{ keySaved ? '本机密钥已就绪' : '提交前请填写密钥' }} · 工作流 {{ active.workflowId }}</small><button class="text-button" @click="saveKeyButton">保存密钥</button></div><p class="muted">提交将使用 RunningHub 账户额度。按当前启用/旁路状态提交执行图；网络异常不会自动重新提交。</p></section>
-              <p class="workbench-note muted">只显示当前功能的关键操作，其余参数在高级设置中按节点查看。</p>
-              <div v-if="active.provider === 'runway' && active.characterVideo" class="field-group"><label for="character-mode">角色素材类型</label><select id="character-mode" v-model="characterMode" :disabled="busy" @change="files.character = null"><option value="image">图片</option><option value="video">视频（只迁移表情）</option></select></div>
-              <WorkbenchModule v-for="operation in operations" :key="operation.id" :title="operation.title" :icon="operation.icon" :hint="operation.hint" :role-name="operation.id">
-                <template v-if="operation.id === 'prompts' && uiModules.prompts.length > 1" #action>
-                  <button class="wood-button small" :aria-pressed="promptOrdering" :disabled="busy" @click="promptOrdering = !promptOrdering">{{ promptOrdering ? '完成排序' : '调整顺序' }}</button>
-                </template>
-                <ModuleFields :fields="uiModules[operation.id]" :values="values" :files="files" :disabled="busy" @file="chooseFile" @value="setValue" @mask="openMask" @clear-mask="clearMask" @notice="notify">
-                  <template v-if="operation.id === 'prompts' && promptOrdering" #actions="{field}">
-                    <div class="prompt-sort-controls">
-                      <button class="icon-button" type="button" :aria-label="'上移 ' + field.label" :disabled="busy || uiModules.prompts[0]?.id === field.id" @click="movePrompt(field.id, -1)">↑</button>
-                      <button class="icon-button" type="button" :aria-label="'下移 ' + field.label" :disabled="busy || uiModules.prompts.at(-1)?.id === field.id" @click="movePrompt(field.id, 1)">↓</button>
-                    </div>
+              <section v-if="!canvasFullscreen && workbenchView !== 'choose' && active.provider === 'runninghub'" class="parchment"><div class="field-group"><label for="workbench-key">RunningHub API Key</label><input id="workbench-key" type="password" v-model="apiKeyInput" autocomplete="off" autocapitalize="off" spellcheck="false" @input="keySaved = false" placeholder="填写你自己的 API Key" /><small>{{ keySaved ? '本机密钥已就绪' : '提交前请填写密钥' }} · 工作流 {{ active.workflowId }}</small><button class="text-button" @click="saveKeyButton">保存密钥</button></div><p class="muted">提交将使用 RunningHub 账户额度。按当前启用/旁路状态提交执行图；网络异常不会自动重新提交。</p></section>
+              <template v-if="workbenchView === 'canvas'">
+                <WorkflowCanvas :key="active.id" :scene="canvasScene" :prefix="canvasPrefix"
+                  :positions="active.canvasPositions?.[canvasScopeKey]" :modes="active.runtime?.nodeModes"
+                  :execution="canvasExecution" :fullscreen="canvasFullscreen" :dialog-open="!!(canvasNode || confirmRelease || maskEditing)"
+                  @select="canvasNode = $event" @move="saveCanvasPosition" @fullscreen="setCanvasFullscreen">
+                  <template #actions>
+                    <button v-if="canvasPath.length" type="button" @click="canvasPath = canvasPath.slice(0, -1)">返回上一级画布</button>
+                    <button type="button" :aria-expanded="canvasProgressOpen" @click="canvasProgressOpen = !canvasProgressOpen">查看进度</button>
+                    <button v-if="active.graph && active.provider === 'comfy'" type="button"
+                      :disabled="busy || releasing" @click="confirmRelease = true">清理缓存</button>
+                    <button v-if="canvasFullscreen && active.graph" class="canvas-submit" type="button"
+                      :disabled="busy || releasing || !!projection.error" @click="generate">{{ busy ? '提交中…' : '提交工作流' }}</button>
                   </template>
-                </ModuleFields>
-                <p v-if="!uiModules[operation.id].length" class="module-empty muted">{{ operation.empty }}</p>
-              </WorkbenchModule>
-              <AdvancedModules v-if="uiModules.advanced.length || active.runtime" :key="active.id" :groups="advancedGroups" :values="values" :files="files" :disabled="busy || releasing" @file="chooseFile" @value="setValue" @mask="openMask" @clear-mask="clearMask" @notice="notify" @open="advancedOpen = $event" @mode="setNodeMode" />
+                  <template #panel>
+                    <section v-if="canvasProgressOpen" class="canvas-progress-panel" aria-label="工作流进度">
+                      <div class="section-heading">
+                        <strong>{{ latestTask ? STATUS[latestTask.status] || latestTask.status : '暂无任务' }}</strong>
+                        <button class="text-button" type="button" @click="canvasProgressOpen = false">关闭进度</button>
+                      </div>
+                      <template v-if="latestTask">
+                        <p>{{ latestTask.detail }}</p>
+                        <p v-if="canvasExecution">{{ canvasScene.nodes.find(node => node.execId === canvasExecution.node)?.title || '节点 ' + canvasExecution.node }}
+                          <span v-if="canvasExecution.total"> · {{ canvasExecution.step }} / {{ canvasExecution.total }} 步</span>
+                        </p>
+                        <progress v-if="canvasExecution?.total" :value="canvasExecution.step" :max="canvasExecution.total" />
+                        <progress v-else-if="latestTask.progress != null" :value="latestTask.progress" max="100" />
+                        <button class="text-button" type="button" @click="openTask(latestTask)">查看任务详情</button>
+                      </template>
+                    </section>
+                  </template>
+                </WorkflowCanvas>
+                <div v-if="active.graph && !canvasFullscreen" class="canvas-actions">
+                  <button class="text-button" :disabled="syncing || busy" @click="syncDefinitions()">{{ syncing ? '正在同步…' : '同步控件选项' }}</button>
+                </div>
+                <p v-if="projection.error" class="notice" role="alert">{{ projection.error }}</p>
+              </template>
+              <template v-if="!canvasFullscreen && workbenchView !== 'choose' && !active.graph && active.provider !== 'runway'">
+                <section class="parchment canvas-preview-hint">
+                  <p>已导入普通画布。关联同一工作流的 API JSON 后即可操作参数和提交。</p>
+                  <button type="button" class="text-button" @click="edit(active); page = 'assemble'">关联 API 工作流</button>
+                </section>
+              </template>
+              <template v-else-if="workbenchView === 'modules'">
+              <div ref="commonHeading" class="workbench-section-heading">
+                <h2>常用设置</h2><button type="button" class="text-button" @click="scrollToSettings(true)">前往高级设置</button>
+              </div>
+              <div v-if="active.provider === 'runway' && active.characterVideo" class="field-group"><label for="character-mode">角色素材类型</label><select id="character-mode" v-model="characterMode" :disabled="busy" @change="files.character = null"><option value="image">图片</option><option value="video">视频（只迁移表情）</option></select></div>
+              <template v-for="operation in operations" :key="operation.id">
+                <WorkbenchModule v-if="operation.id !== 'custom' || workbenchSections.custom.length"
+                  :key="active.id" :title="operation.title" :icon="operation.icon" :hint="operation.hint" :role-name="operation.id">
+                  <template v-if="operation.id === 'prompts' && commonPrompts.length > 1" #action>
+                    <button class="wood-button small" :aria-pressed="promptOrdering" :disabled="busy" @click="promptOrdering = !promptOrdering">{{ promptOrdering ? '完成排序' : '调整顺序' }}</button>
+                  </template>
+                  <WorkbenchNode v-for="group in workbenchSections[operation.id]" :key="group.id" :group="group"
+                    :values="values" :files="files" :disabled="busy || releasing" @file="chooseFile" @value="setValue"
+                    @mask="openMask" @clear-mask="clearMask" @notice="notify" @mode="setNodeMode" @move="moveNode">
+                    <template v-if="operation.id === 'prompts' && promptOrdering" #actions="{field}">
+                      <div v-if="field.kind === 'textarea'" class="prompt-sort-controls">
+                        <button class="icon-button" type="button" :aria-label="'上移 ' + field.label" :disabled="busy || commonPrompts[0]?.id === field.id" @click="movePrompt(field.id, -1)">↑</button>
+                        <button class="icon-button" type="button" :aria-label="'下移 ' + field.label" :disabled="busy || commonPrompts.at(-1)?.id === field.id" @click="movePrompt(field.id, 1)">↓</button>
+                      </div>
+                    </template>
+                  </WorkbenchNode>
+                  <p v-if="!workbenchSections[operation.id].length" class="module-empty muted">{{ operation.empty }}</p>
+                </WorkbenchModule>
+              </template>
+              <AdvancedModules ref="advancedPanel" :key="active.id" :open="advancedOpen" :groups="workbenchSections.advanced" :values="values" :files="files"
+                :disabled="busy || releasing" @file="chooseFile" @value="setValue" @mask="openMask" @clear-mask="clearMask"
+                @notice="notify" @mode="setNodeMode" @move="moveNode" @open="advancedOpen = $event" @back="scrollToSettings(false)" />
               <button v-if="active.provider === 'comfy'" class="wood-button small resource-action" :disabled="busy || releasing" @click="confirmRelease = true">{{ releasing ? '正在请求释放…' : '卸载模型与释放缓存' }}</button>
+              </template>
+              <template v-if="!canvasFullscreen && workbenchView !== 'choose' && (active.graph || active.provider === 'runway')">
               <button class="gold-button wide submit-button" :disabled="busy || releasing || !!projection.error" @click="generate"><GameIcon name="play" />{{ busy ? '正在上传与提交…' : '提交工作流' }}</button>
               <WorkbenchModule title="图片输出" icon="book" hint="图片与视频结果，点击查看或保存" role-name="outputs">
                 <template v-if="latestTask" #action><button class="text-button" @click="openTask(latestTask)">查看任务</button></template>
@@ -610,6 +1063,33 @@ onBeforeUnmount(() => { clearTimeout(pollTimer); flushWorkbench(); clearTimeout(
                   <div v-if="latestTask.outputs?.length" class="result-grid"><button v-for="(output,index) in latestTask.outputs" :key="latestTask.id + ':' + index" :aria-label="'查看生成结果 ' + (index+1)" @click="openTask(latestTask)"><TaskThumb :task="latestTask" :output="output" /></button></div>
                 </div><p v-else class="module-empty muted">生成结果将在这里显示，也会保存在历史图鉴中。</p>
               </WorkbenchModule>
+              </template>
+              <div v-if="canvasNode" class="modal-scrim canvas-inspector-scrim" @click.self="canvasNode = null">
+                <section class="parchment canvas-inspector" role="dialog" aria-modal="true" :aria-label="canvasNode.title" @keydown.esc="canvasNode = null">
+                  <header class="section-heading">
+                    <div><small>{{ canvasNode.type }} · {{ canvasNode.id }}</small><h3>{{ canvasNode.title }}</h3></div>
+                    <button type="button" class="icon-button" aria-label="关闭节点" @click="canvasNode = null"><GameIcon name="close" /></button>
+                  </header>
+                  <p v-if="canvasNode.note" class="canvas-inspector-note">{{ canvasNode.note }}</p>
+                  <button v-if="canvasNode.subgraph" type="button" class="wood-button" @click="canvasPath = [...canvasPath, canvasNode.id]; canvasNode = null">打开子图</button>
+                  <label v-if="canvasMode" class="switch-row">
+                    <span>运行状态</span>
+                    <select :value="canvasMode.mode" :disabled="busy || releasing" @change="setNodeMode(canvasNode.execId, $event.target.value)">
+                      <option value="enabled">启用</option>
+                      <option value="bypass" :disabled="!canvasMode.canBypass && canvasMode.mode !== 'bypass'">旁路</option>
+                      <option value="muted">停用</option>
+                    </select>
+                  </label>
+                  <label v-if="canvasOutput" class="check-label">
+                    <input type="checkbox" :checked="active.runtime.outputs.includes(canvasOutput.id)" :disabled="busy" @change="toggleModule(canvasOutput.id, $event.target.checked)" />参与运行
+                  </label>
+                  <ModuleFields v-if="canvasFields.length" :fields="canvasFields" :values="values" :files="files"
+                    :disabled="busy || releasing" @file="chooseFile" @value="setValue" @mask="openMask" @clear-mask="clearMask" @notice="notify" />
+                  <p v-if="!canvasFields.length && !canvasNode.note && !canvasNode.subgraph && !canvasOutput && !canvasMode" class="muted">
+                    {{ active.graph ? '这个节点没有可调控件。' : '关联 API 工作流后可读取节点控件。' }}
+                  </p>
+                </section>
+              </div>
             </template><div v-else class="empty-state"><h2>还没有装配工作流</h2><button class="gold-button" @click="go('assemble')">前往装配</button></div>
           </template>
 

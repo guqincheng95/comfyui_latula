@@ -76,6 +76,14 @@ def wait_text(text):
         time.sleep(0.25)
     raise AssertionError('UI timeout: ' + text + '; page=' + str(js('document.body?.innerText')))
 
+def wait_orientation(landscape):
+    for _ in range(80):
+        if js('innerWidth > innerHeight') == landscape:
+            return
+        time.sleep(0.25)
+    raise AssertionError('Android viewport did not reach the expected screen orientation')
+
+
 def click(text):
     js("(()=>{const b=[...document.querySelectorAll('button')].find(b=>b.getAttribute('aria-label')===" + json.dumps(text) + "||b.textContent.trim()===" + json.dumps(text) + ");if(!b)throw Error('Missing button');b.click()})()")
 
@@ -101,7 +109,7 @@ try:
     wait_text('ComfyUI 服务地址')
     field('ComfyUI 服务地址', 'http://10.0.2.2:5173/mock')
     graph = json.loads((ROOT / 'frontend/tests/fixtures/basic-api.json').read_text())
-    js("(()=>{const input=document.querySelector('input[aria-label=\"导入 API 工作流文件\"]');const d=new DataTransfer();d.items.add(new File([JSON.stringify(" + json.dumps(graph, ensure_ascii=False) + ")],'native-test.json',{type:'application/json'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()")
+    js("(()=>{const input=document.querySelector('input[aria-label=\"导入工作流文件\"]');const d=new DataTransfer();d.items.add(new File([JSON.stringify(" + json.dumps(graph, ensure_ascii=False) + ")],'native-test.json',{type:'application/json'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()")
     wait_text('素材输入')
     click('测试连接 · 完善自动装配')
     wait_text('节点字段已更新')
@@ -109,6 +117,22 @@ try:
     click('保存并装配')
     wait_text('进入工作流')
     click('进入工作流')
+    wait_text('进入画布')
+    wait_orientation(False)
+    click('进入画布')
+    wait_text('进入全屏')
+    click('进入全屏')
+    wait_orientation(True)
+    wait_text('查看进度')
+    assert js("getComputedStyle(document.querySelector('.canvas-viewport')).backgroundImage") == 'none'
+    click('全图定位')
+    click('查看进度')
+    wait_text('暂无任务')
+    click('关闭进度')
+    screenshot('canvas-fullscreen-landscape')
+    click('返回画布')
+    wait_orientation(False)
+    click('进入模块化')
     wait_text('参考图片')
     field('正向提示词', 'Android 原生网络协议验证')
     js("(()=>{const input=document.querySelector('input[type=file][aria-label=\"参考图片\"]');const d=new DataTransfer();d.items.add(new File(['<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"64\" height=\"64\"><rect width=\"64\" height=\"64\" fill=\"gold\"/></svg>'],'native-reference.svg',{type:'image/svg+xml'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()")
@@ -166,7 +190,7 @@ try:
         if js("!document.querySelector('button.wood-button.wide[disabled]')"):break
         time.sleep(0.25)
     field('工作流名称','RunningHub 安装验证')
-    click('保存并装配');wait_text('进入工作流');click('进入工作流');wait_text('运行模块')
+    click('保存并装配');wait_text('进入工作流');click('进入工作流');click('进入模块化');wait_text('运行模块')
     js("document.querySelector('[data-output-id=\"10\"] > button').click()")
     wait_text('正向提示词')
     field('正向提示词','RunningHub Android 通用装配验证')
@@ -174,13 +198,13 @@ try:
         js("""(async()=>{const input=document.querySelector('input[type=file][aria-label=' + JSON.stringify(%s) + ']');const canvas=document.createElement('canvas');canvas.width=canvas.height=64;const c=canvas.getContext('2d');c.fillStyle='#d4a45f';c.fillRect(0,0,64,64);const blob=await new Promise(r=>canvas.toBlob(r,'image/png'));const d=new DataTransfer();d.items.add(new File([blob],%s,{type:'image/png'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()""" % (json.dumps(label),json.dumps(name)))
     choose_image('参考图片','reference.png');choose_image('批量添加参考图','reference-2.png')
     js("document.querySelector('[data-output-id=\"91\"] > button').click()")
-    wait_text('当前功能沿用工作流内置提示');choose_image('参考图片','inactive.png')
+    wait_text('当前没有常用提示词节点。');choose_image('参考图片','inactive.png')
     js("document.querySelector('[data-output-id=\"10\"] > button').click()")
     wait_text('正向提示词')
     assert js("document.querySelector('textarea').value")=='RunningHub Android 通用装配验证'
     assert js("document.querySelectorAll('.reference-rack .media-drop.filled').length")==2
     js("document.querySelector('.advanced-modules').open=true")
-    wait_text('节点 93 ·')
+    wait_text('节点 93')
     js("(()=>{const select=document.querySelector('select[aria-label=\"节点 93运行状态\"]');select.value='bypass';select.dispatchEvent(new Event('change',{bubbles:true}))})()")
     def select_field(field_id,value):
         js("(()=>{const s=document.getElementById("+json.dumps('field-'+field_id)+");s.value="+json.dumps(value)+";s.dispatchEvent(new Event('change',{bubbles:true}))})()")
@@ -188,7 +212,7 @@ try:
     assert js("document.querySelectorAll('.operation-module').length")==4
     assert js("document.getElementById('field-9::ckpt_name')===null")
     js("document.querySelector('.advanced-modules').open=true")
-    wait_text('节点 9 ·')
+    wait_text('节点 9')
     js("document.querySelector('.advanced-node[data-node-id=\"9\"] .advanced-node-toggle').click()")
     for _ in range(40):
         if js("document.getElementById('field-9::ckpt_name')!==null"):break
@@ -223,7 +247,7 @@ try:
     adb('forward','--remove','tcp:9222')
     adb('shell','am','force-stop',APP)
     adb('shell','am','start','-W','-n',APP+'/.MainActivity')
-    attach();wait_text('RunningHub 安装验证');click('进入工作流');wait_text('提交工作流')
+    attach();wait_text('RunningHub 安装验证');click('进入工作流');click('进入模块化');wait_text('提交工作流')
     assert js("document.getElementById('workbench-key').value==='fixture-only-not-a-real-api-key'") is True
     assert len(json.load(urllib.request.urlopen('http://127.0.0.1:5173/test-runninghub')))==1,'Restart must not resubmit'
     screenshot('09-key-restored')
@@ -234,9 +258,9 @@ try:
     pair_address='https://relay.example.invalid/latula/v1/devices/fixture-device'
     pair_token='fixture-mobile-'+'x'*32
     field('手机配对 JSON',json.dumps({'address':pair_address,'token':pair_token}))
-    js("(()=>{const input=document.querySelector('input[aria-label=\"导入 API 工作流文件\"]');const d=new DataTransfer();d.items.add(new File([JSON.stringify(" + json.dumps(graph,ensure_ascii=False) + ")],'remote-test.json',{type:'application/json'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()")
+    js("(()=>{const input=document.querySelector('input[aria-label=\"导入工作流文件\"]');const d=new DataTransfer();d.items.add(new File([JSON.stringify(" + json.dumps(graph,ensure_ascii=False) + ")],'remote-test.json',{type:'application/json'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()")
     wait_text('素材输入');click('测试连接 · 完善自动装配');wait_text('节点字段已更新')
-    field('工作流名称','拉图远程安装验证');click('保存并装配');wait_text('进入工作流');click('进入工作流');wait_text('正向提示词')
+    field('工作流名称','拉图远程安装验证');click('保存并装配');wait_text('进入工作流');click('进入工作流');click('进入模块化');wait_text('正向提示词')
     print('Android remote route:',js("document.querySelector('.intro p')?.textContent"),flush=True)
     field('正向提示词','远程通道原生测试');choose_image('参考图片','remote.png')
     click('提交工作流');wait_text('已完成');click('查看任务');wait_text('使用相同参数')
@@ -253,7 +277,7 @@ try:
     logs = adb('logcat', '-d', '-s', 'AndroidRuntime:E', text=True)
     (OUT / 'android-runtime.log').write_text(logs)
     assert 'FATAL EXCEPTION' not in logs, logs
-    (OUT / 'summary.txt').write_text('PASS: Android 15 API 35 emulator: install/launch/settings/native back; ComfyUI import/schema/native HTTP upload/submit/result/favorite/restart. RunningHub local fixture: generic schema, runtime module switching with retained drafts/files, typed bypass, model/sampler dropdowns, two images and drawn MASK in native upload, one submit, V2 results; Android Keystore ciphertext and cold-restart decryption; no automatic resubmit or AndroidRuntime fatal exception. First-party remote relay and companion fixture: paired native upload, task and authenticated result, ciphertext on disk. No real platform API, GPU generation, physical phone picker or paid API used.\n')
+    (OUT / 'summary.txt').write_text('PASS: Android 15 API 35 emulator: install/launch/settings/native back and landscape canvas orientation restore; ComfyUI import/schema/native HTTP upload/submit/result/favorite/restart. RunningHub local fixture: generic schema, runtime module switching with retained drafts/files, typed bypass, model/sampler dropdowns, two images and drawn MASK in native upload, one submit, V2 results; Android Keystore ciphertext and cold-restart decryption; no automatic resubmit or AndroidRuntime fatal exception. First-party remote relay and companion fixture: paired native upload, task and authenticated result, ciphertext on disk. No real platform API, GPU generation, physical phone picker or paid API used.\n')
     print((OUT / 'summary.txt').read_text())
 except Exception:
     screenshot('failure')

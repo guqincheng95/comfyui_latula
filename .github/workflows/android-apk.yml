@@ -1,7 +1,7 @@
 name: Build Android APK
 on:
   push:
-    branches: [main]
+    branches: [main, latula/workbench-layout]
     paths: ['frontend/**', 'remote/**', 'scripts/package_remote.py', 'scripts/android_signing.py', 'scripts/configure_android.py', '.github/signing/identity.json', '.github/workflows/android-apk.yml']
   workflow_dispatch:
 permissions:
@@ -152,7 +152,7 @@ jobs:
           if-no-files-found: ignore
   publish:
     needs: [build-apk, android-smoke]
-    if: github.ref == 'refs/heads/main' && needs.android-smoke.result == 'success'
+    if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/latula/workbench-layout') && needs.android-smoke.result == 'success'
     runs-on: ubuntu-latest
     permissions:
       contents: write
