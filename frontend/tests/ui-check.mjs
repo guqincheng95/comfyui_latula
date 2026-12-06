@@ -5,10 +5,12 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { verifyBatchImport } from './batch-ui-check.mjs'
+import { verifyAssemblySave } from './assembly-save-ui-check.mjs'
 const root=path.resolve(import.meta.dirname,'..')
 await fs.mkdir(path.join(root,'test-results'),{recursive:true})
 await fs.writeFile(path.join(root,'tests/fixtures/input.svg'),'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="#d4a45f"/></svg>')
 const browser=await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_EXECUTABLE || undefined,args:['--no-sandbox','--disable-features=WebRtcHideLocalIpsWithMdns']})
+await verifyAssemblySave(browser)
 const errors=[]
 const context=await browser.newContext({viewport:{width:390,height:844},deviceScaleFactor:1})
 const page=await context.newPage()

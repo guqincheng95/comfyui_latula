@@ -127,6 +127,13 @@ jobs:
         with:
           python-version: '3.12'
       - run: pip install -c remote/tests/webrtc-ci-constraints.txt websocket-client -r remote/requirements.txt -r remote/comfyui_latula_connector/requirements.txt
+      - name: Pin the previous signed APK for the storage migration test
+        run: |
+          prior="$RUNNER_TEMP/latula-v0.06.5-test.apk"
+          curl --fail --show-error --silent --location --retry 3 \
+            'https://github.com/guqincheng95/comfyui_latula/releases/download/v0.06.5/latula-v0.06.5-test.apk' --output "$prior"
+          echo "918674114dfc3902a80687809162ffd4df3717fa9039cdc28cbf30181d6cb579  $prior" | sha256sum -c -
+          echo "ANDROID_PREVIOUS_APK_PATH=$prior" >> "$GITHUB_ENV"
       - name: Enable hardware acceleration
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules

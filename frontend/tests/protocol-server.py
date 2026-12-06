@@ -1,7 +1,7 @@
 # Local protocol fixture. No model, GPU, billing, or real AI output.
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
-import json, time, copy
+import json, time, copy, os
 from email.parser import BytesParser
 from email import policy
 ROOT=Path(__file__).resolve().parent.parent
@@ -36,6 +36,13 @@ class Handler(SimpleHTTPRequestHandler):
         data=json.dumps(value,ensure_ascii=False).encode();self.send_response(code);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
     def do_OPTIONS(self):self.send_response(204);self.end_headers()
     def do_GET(self):
+        if self.path=='/object_info' and os.environ.get('LATULA_LARGE_REMOTE_CATALOG')=='1':
+            info=object_info(GRAPH)
+            for index in range(640):
+                info[f'UnrelatedTestNode{index}']={'input':{'required':{'model':[[
+                    f'models/fixture-{index}/variant-{n}-'+('z'*48)+'.safetensors' for n in range(120)
+                ]]}}}
+            return self.out(info)
         if self.path in ('/system_stats','/object_info','/queue') or self.path.startswith(('/history/','/view?')):self.path='/mock'+self.path
         p=self.path
         if p=='/mock/system_stats':return self.out({'system':{'os':'protocol-fixture'}})

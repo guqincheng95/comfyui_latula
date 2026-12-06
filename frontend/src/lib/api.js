@@ -1,4 +1,4 @@
-import { comfyOutputs, copy, materializeGraph, parseWorkflow, resultKind, uid } from './workflow.js'
+import { comfyOutputs, copy, materializeGraph, parseWorkflow, resultKind, scopeNodeDefinitions, uid, workflowNodeTypes } from './workflow.js'
 import { RUNNINGHUB_ORIGIN, runningHubId, runningHubBody, runningHubResult } from './runninghub.js'
 import { getPeer, peerJSON, remoteRoute, P2P_UPLOAD } from './p2p.js'
 import { remoteHeaders, remoteAddress } from './remote.js'
@@ -48,15 +48,22 @@ export async function checkConnection(workflow, { reuseDefinitions = false } = {
   if (workflow.provider === 'comfy') {
     const address = workflow.remote ? remoteAddress(workflow.address) : ''
     const cached = address && remoteDefinitions.get(address)
-    if (reuseDefinitions && cached && Date.now() - cached.checkedAt < DEFINITION_TTL) return { objectInfo: cached.info }
+    const types = workflowNodeTypes(workflow.graph)
+    const note = () => 'ComfyUI 已连接' + (address ? ' · ' + remoteRoute(address) : '')
+    if (reuseDefinitions && cached && Date.now() - cached.checkedAt < DEFINITION_TTL
+      && [...types].every(type => cached.types.has(type))) {
+      return { objectInfo: scopeNodeDefinitions(cached.info, types), note: note() }
+    }
     if (address) remoteDefinitions.delete(address)
     await comfyRequest(workflow,'/system_stats')
-    const info = await comfyRequest(workflow,'/object_info',{},40000)
+    const fullInfo = await comfyRequest(workflow,'/object_info',{},40000)
+    if (!fullInfo || typeof fullInfo !== 'object' || Array.isArray(fullInfo)) throw new Error('节点定义格式不正确')
+    const info = scopeNodeDefinitions(fullInfo, types)
     if (address) {
-      remoteDefinitions.set(address, { info, checkedAt: Date.now() })
+      remoteDefinitions.set(address, { info, types, checkedAt: Date.now() })
       if (remoteDefinitions.size > 3) remoteDefinitions.delete(remoteDefinitions.keys().next().value)
     }
-    return { objectInfo: info, note: 'ComfyUI 已连接'+(workflow.remote?' · '+remoteRoute(workflow.address):'') }
+    return { objectInfo: info, note: note() }
   }
   const health = await request(workflow.address + '/health')
   if (health.status !== 'ok') throw new Error('后端健康检查未通过')
@@ -99,9 +106,7 @@ export async function readNodeDefinitions(workflow) {
       result = typeof response.data === 'string' ? JSON.parse(response.data) : response.data
     } else result = await request(url, {}, 30000)
     if (!result || typeof result !== 'object' || !Object.values(result).some(v => v?.input)) throw new Error('节点定义格式不正确')
-    const classes = new Set(Object.values(workflow.graph || {}).map(n => n.class_type))
-    for (const name of ['LoadImage', 'LoadImageMask']) classes.add(name)
-    return Object.fromEntries(Object.entries(result).filter(([name]) => classes.has(name)))
+    return scopeNodeDefinitions(result, workflowNodeTypes(workflow.graph))
   } catch { throw new Error('未能读取完整节点定义。可导入 object_info JSON；当前选项会标明来源，不会伪造完整模型列表。') }
 }
 function upload(url, form, progress, headers = {}) {

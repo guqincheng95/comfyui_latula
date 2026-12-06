@@ -1,7 +1,17 @@
-export const DISPLAY_VERSION = '0.06.5'
+export const DISPLAY_VERSION = '0.06.6'
 export const TERMINAL = new Set(['SUCCEEDED', 'FAILED', 'CANCELED', 'INTERRUPTED'])
 export const STATUS = { UPLOADING: '上传中', SUBMITTING: '提交中', SUBMITTED: '已提交', PENDING: '排队中', RUNNING: '生成中', SUCCEEDED: '已完成', FAILED: '失败', CANCELED: '已取消', REVIEW: '提交状态待确认', INTERRUPTED: '上传已中断' }
 export const copy = value => JSON.parse(JSON.stringify(value))
+export function workflowNodeTypes(graph) {
+  // The run page can materialize these two nodes from image/mask inputs.
+  const types = new Set(['LoadImage', 'LoadImageMask'])
+  for (const node of Object.values(graph || {})) if (typeof node?.class_type === 'string') types.add(node.class_type)
+  return types
+}
+export function scopeNodeDefinitions(info, types) {
+  if (info == null) return info
+  return Object.fromEntries([...types].filter(type => Object.hasOwn(info, type)).map(type => [type, info[type]]))
+}
 export const uid = () => globalThis.crypto?.randomUUID?.() || 'id-' + Date.now() + '-' + Math.random().toString(36).slice(2)
 const safeKey = key => !['__proto__', 'prototype', 'constructor'].includes(key)
 export function normalizeAddress(value, { allowLoopback = true } = {}) {

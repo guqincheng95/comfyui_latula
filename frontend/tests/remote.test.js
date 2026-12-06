@@ -28,3 +28,24 @@ test('remote source uses same ComfyUI graph and carries authenticated task-scope
   assert.equal(calls.length,3)
  }finally{globalThis.fetch=old;await removeRemotePairing(address)}
 })
+
+test('remote definitions keep only requested node types and never reuse a cache missing another workflow’s types',async()=>{
+ await saveRemotePairing(JSON.stringify({address,token}))
+ const schema={input:{required:{item:[['face-a','face-b']]}},output:['IMAGE']}
+ const registry={FaceEditor:schema,OtherEditor:schema,LoadImage:schema,Unrelated:schema}
+ const calls=[],old=globalThis.fetch
+ globalThis.fetch=async url=>{
+  calls.push(url)
+  return Response.json(url.endsWith('/object_info')?registry:{system:{}})
+ }
+ const workflow=type=>({provider:'comfy',remote:true,address,graph:{'1':{class_type:type,inputs:{}}}})
+ try{
+  const result=await checkConnection(workflow('FaceEditor'))
+  assert.deepEqual(result.objectInfo,{FaceEditor:schema,LoadImage:schema})
+  const reuse={reuseDefinitions:true}
+  assert.deepEqual((await checkConnection(workflow('FaceEditor'),reuse)).objectInfo,result.objectInfo)
+  assert.equal(calls.length,2)
+  assert.deepEqual((await checkConnection(workflow('OtherEditor'),reuse)).objectInfo,{OtherEditor:schema,LoadImage:schema})
+  assert.equal(calls.length,4)
+ }finally{globalThis.fetch=old;await removeRemotePairing(address)}
+})

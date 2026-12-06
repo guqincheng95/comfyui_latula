@@ -16,9 +16,12 @@ ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / 'output/android-checks'
 OUT.mkdir(parents=True, exist_ok=True)
 APP = os.environ.get('ANDROID_APP_ID', 'com.latula.mobile')
+PAIR_ADDRESS = 'https://relay.example.invalid/latula/v1/devices/fixture-device'
+PAIR_TOKEN = 'fixture-mobile-'+'x'*32
 seq = 0
 ws = None
-server = subprocess.Popen([sys.executable, str(ROOT / 'frontend/tests/protocol-server.py')], stdout=(OUT / 'fixture.log').open('w'), stderr=subprocess.STDOUT)
+server = subprocess.Popen([sys.executable, str(ROOT / 'frontend/tests/protocol-server.py')], stdout=(OUT / 'fixture.log').open('w'), stderr=subprocess.STDOUT,
+                          env={**os.environ, 'LATULA_LARGE_REMOTE_CATALOG': '1'})
 
 relay = subprocess.Popen([sys.executable,str(ROOT/'remote/tests/integration-fixture.py')],stdout=(OUT/'remote-fixture.log').open('w'),stderr=subprocess.STDOUT)
 
@@ -90,12 +93,61 @@ def click(text):
 def field(label, value):
     js("(()=>{const label=[...document.querySelectorAll('label')].find(x=>x.textContent.trim()===" + json.dumps(label) + ");if(!label)throw Error('Missing label');const input=document.getElementById(label.htmlFor);input.value=" + json.dumps(value) + ";input.dispatchEvent(new Event('input',{bubbles:true}))})()")
 
+def stop_app():
+    global ws
+    if ws:
+        ws.close();ws=None
+        adb('forward','--remove','tcp:9222')
+    adb('shell','am','force-stop',APP)
+
+def start_app():
+    adb('shell','am','start','-W','-n',APP+'/.MainActivity')
+    attach()
+
+def config_record(key):
+    return js("new Promise((resolve,reject)=>{const open=indexedDB.open('latula-v1');open.onerror=()=>reject(open.error);open.onsuccess=()=>{const db=open.result,request=db.transaction('config').objectStore('config').get("+json.dumps('android-v2:'+key)+");request.onsuccess=()=>{db.close();resolve(request.result)};request.onerror=()=>reject(request.error)}})")
+
+def package_uid():
+    return adb('shell','cmd','package','list','packages','-U',APP,text=True).strip()
+
 try:
+    graph = json.loads((ROOT / 'frontend/tests/fixtures/basic-api.json').read_text())
+    previous = os.environ.get('ANDROID_PREVIOUS_APK_PATH')
+    old_uid = None
+    if previous:
+        adb('install','-r',previous)
+        old_uid = package_uid()
+        start_app();wait_text('v0.06.5')
+        old_config = {'activeId':'','workbenchRevision':'before-hotfix','pairedAddresses':[PAIR_ADDRESS],
+            'workflows':[{'id':'before-hotfix','name':'保留的旧远程配置','provider':'comfy','address':PAIR_ADDRESS,
+                'remote':True,'checkedAddress':PAIR_ADDRESS,'connection':'ready','graph':graph,'fields':[],
+                'objectInfo':{'UnrelatedTestNode0':{'description':'legacy-catalog-'*14000}}}]}
+        old_workbench = {'revision':'before-hotfix','drafts':{'before-hotfix':{'2::text':'保留旧版草稿'}},'modules':{}}
+        old_orders = {'before-hotfix':['2::text']}
+        js("(async()=>{const cap=window.Capacitor;for(const [key,value] of Object.entries("+json.dumps({
+            'latula-config-v1':old_config, 'latula-workbench-v1':old_workbench, 'latula-prompt-orders-v1':old_orders
+        })+"))await cap.nativePromise('Preferences','set',{key,value:JSON.stringify(value)});"
+            "await cap.nativePromise('LatulaCredentials','set',"+json.dumps({'slot':PAIR_ADDRESS,'value':PAIR_TOKEN})+");return true})()")
+        # Preferences.apply() queues a disk write; wait for the old file to contain our seed before stopping.
+        for _ in range(40):
+            try:
+                if 'before-hotfix' in adb('shell','run-as',APP,'cat','shared_prefs/CapacitorStorage.xml',text=True,stderr=subprocess.DEVNULL):break
+            except subprocess.CalledProcessError:pass
+            time.sleep(.25)
+        else:raise AssertionError('Old APK did not persist its test configuration')
+        stop_app()
     adb('install', '-r', os.environ.get('ANDROID_APK_PATH',str(ROOT / 'output/latula-v0.01-test.apk')))
     adb('logcat', '-c')
-    adb('shell', 'am', 'start', '-W', '-n', APP + '/.MainActivity')
-    attach()
+    start_app()
     wait_text('装配工作流')
+    if old_uid:
+        assert package_uid()==old_uid,'Cover upgrade must preserve the original application UID'
+        state=config_record('main')
+        assert state['workflows'][0]['name']=='保留的旧远程配置' and state['workflows'][0]['connection']=='ready'
+        assert state['pairedAddresses']==[PAIR_ADDRESS] and state['workflows'][0]['objectInfo']=={}
+        assert config_record('workbench')==old_workbench and config_record('prompt-orders')==old_orders
+        assert js("(async()=>Boolean((await window.Capacitor.nativePromise('LatulaCredentials','get',"+
+                  json.dumps({'slot':PAIR_ADDRESS})+")).value))()") is True
     screenshot('01-home-installed')
     click('设置')
     wait_text('旅途设置')
@@ -108,7 +160,6 @@ try:
     click('导入 ComfyUI 工作流')
     wait_text('ComfyUI 服务地址')
     field('ComfyUI 服务地址', 'http://10.0.2.2:5173/mock')
-    graph = json.loads((ROOT / 'frontend/tests/fixtures/basic-api.json').read_text())
     js("(()=>{const input=document.querySelector('input[aria-label=\"导入工作流文件\"]');const d=new DataTransfer();d.items.add(new File([JSON.stringify(" + json.dumps(graph, ensure_ascii=False) + ")],'native-test.json',{type:'application/json'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()")
     wait_text('素材输入')
     click('测试连接 · 完善自动装配')
@@ -253,14 +304,25 @@ try:
     screenshot('09-key-restored')
     # Native app uses the actual first-party relay and connector on the isolated host.
     # Only the test rewrites the fictitious HTTPS origin to the host fixture.
-    js("""(()=>{const cap=window.Capacitor,native=cap.nativePromise.bind(cap);cap.nativePromise=(p,m,o,...args)=>{if(p==='CapacitorHttp'&&m==='request'&&o.url.startsWith('https://relay.example.invalid/'))o={...o,url:o.url.replace('https://relay.example.invalid','http://10.0.2.2:5174')};return native(p,m,o,...args)}})()""")
+    rewrite_origin="""(()=>{const cap=window.Capacitor,native=cap.nativePromise.bind(cap);cap.nativePromise=(p,m,o,...args)=>{if(p==='CapacitorHttp'&&m==='request'&&o.url.startsWith('https://relay.example.invalid/'))o={...o,url:o.url.replace('https://relay.example.invalid','http://10.0.2.2:5174')};if(p==='Preferences'&&m==='set')throw Error('Workflow configuration used the old Android write path');return native(p,m,o,...args)}})()"""
+    js(rewrite_origin)
     click('返回主页');click('装配工作流');click('配对远程电脑');wait_text('手机配对 JSON')
-    pair_address='https://relay.example.invalid/latula/v1/devices/fixture-device'
-    pair_token='fixture-mobile-'+'x'*32
-    field('手机配对 JSON',json.dumps({'address':pair_address,'token':pair_token}))
+    if old_uid:
+        for _ in range(60):
+            if js("document.querySelector('#paired-computer')?.value==="+json.dumps(PAIR_ADDRESS)):break
+            time.sleep(.25)
+        else:raise AssertionError('Old pairing was not offered without re-entry')
+    else:
+        field('手机配对 JSON',json.dumps({'address':PAIR_ADDRESS,'token':PAIR_TOKEN}))
     js("(()=>{const input=document.querySelector('input[aria-label=\"导入工作流文件\"]');const d=new DataTransfer();d.items.add(new File([JSON.stringify(" + json.dumps(graph,ensure_ascii=False) + ")],'remote-test.json',{type:'application/json'}));input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}))})()")
     wait_text('素材输入');click('测试连接 · 完善自动装配');wait_text('节点字段已更新')
-    field('工作流名称','拉图远程安装验证');click('保存并装配');wait_text('进入工作流');click('进入工作流');click('进入模块化');wait_text('正向提示词')
+    field('工作流名称','拉图远程安装验证');click('保存并装配');wait_text('工作流已装配')
+    stop_app();start_app();wait_text('拉图远程安装验证');js(rewrite_origin)
+    persisted=config_record('main');selected=next(w for w in persisted['workflows'] if w['id']==persisted['activeId'])
+    assert selected['name']=='拉图远程安装验证' and selected['connection']=='ready' and selected['checkedAddress']==PAIR_ADDRESS
+    assert 'UnrelatedTestNode0' not in selected['objectInfo'] and 'KSampler' in selected['objectInfo']
+    assert len(json.dumps(persisted))<200_000,'Unused node definitions must not be saved'
+    click('进入工作流');click('进入模块化');wait_text('正向提示词')
     print('Android remote route:',js("document.querySelector('.intro p')?.textContent"),flush=True)
     field('正向提示词','远程通道原生测试');choose_image('参考图片','remote.png')
     click('提交工作流');wait_text('已完成');click('查看任务');wait_text('使用相同参数')
@@ -271,13 +333,13 @@ try:
     screenshot('10-remote-result')
     assert len(json.load(urllib.request.urlopen('http://127.0.0.1:5173/test-captured')))==2
     import hashlib,base64
-    slot='latula-remote-'+base64.urlsafe_b64encode(hashlib.sha256(pair_address.encode()).digest()).decode().rstrip('=')
+    slot='latula-remote-'+base64.urlsafe_b64encode(hashlib.sha256(PAIR_ADDRESS.encode()).digest()).decode().rstrip('=')
     cipher=adb('shell','run-as',APP,'cat','shared_prefs/'+slot+'.xml',text=True)
-    assert pair_token not in cipher and 'name="value"' in cipher
+    assert PAIR_TOKEN not in cipher and 'name="value"' in cipher
     logs = adb('logcat', '-d', '-s', 'AndroidRuntime:E', text=True)
     (OUT / 'android-runtime.log').write_text(logs)
     assert 'FATAL EXCEPTION' not in logs, logs
-    (OUT / 'summary.txt').write_text('PASS: Android 15 API 35 emulator: install/launch/settings/native back and landscape canvas orientation restore; ComfyUI import/schema/native HTTP upload/submit/result/favorite/restart. RunningHub local fixture: generic schema, runtime module switching with retained drafts/files, typed bypass, model/sampler dropdowns, two images and drawn MASK in native upload, one submit, V2 results; Android Keystore ciphertext and cold-restart decryption; no automatic resubmit or AndroidRuntime fatal exception. First-party remote relay and companion fixture: paired native upload, task and authenticated result, ciphertext on disk. No real platform API, GPU generation, physical phone picker or paid API used.\n')
+    (OUT / 'summary.txt').write_text('PASS: Android 15 API 35 emulator: install/launch/settings/native back and landscape canvas orientation restore; ComfyUI import/schema/native HTTP upload/submit/result/favorite/restart. RunningHub local fixture: generic schema, runtime module switching with retained drafts/files, typed bypass, model/sampler dropdowns, two images and drawn MASK in native upload, one submit, V2 results; Android Keystore ciphertext and cold-restart decryption; no automatic resubmit or AndroidRuntime fatal exception. First-party remote relay: large node catalog, verified assembly across a cold restart, native upload, task and authenticated result. '+('Signed v0.06.5 cover upgrade retained app UID, settings, drafts, prompt order and pairing. ' if old_uid else '')+'No real platform API, GPU generation, physical phone picker or paid API used.\n')
     print((OUT / 'summary.txt').read_text())
 except Exception:
     screenshot('failure')
