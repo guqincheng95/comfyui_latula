@@ -16,7 +16,7 @@ import MaskEditor from './components/MaskEditor.vue'
 import TaskThumb from './components/TaskThumb.vue'
 import RemotePreview from './components/RemotePreview.vue'
 import { P2P_UPLOAD, remoteRoute, dropPeer } from './lib/p2p'
-import { remoteAddress, saveRemotePairing, removeRemotePairing } from './lib/remote'
+import { remoteAddress, saveRemotePairing, removeRemotePairing, savedRemoteAddresses } from './lib/remote'
 import { assembleWorkflow, copy, defaults, DISPLAY_VERSION, normalizeAddress, parseWorkflow, STATUS, TERMINAL, uid, validateValues } from './lib/workflow'
 import { loadConfig, saveConfig, saveWorkbenchState, savePromptOrders, loadTasks, saveTask, removeTask, clearThumbs } from './lib/storage'
 import { checkConnection, submitTask, queryTask, cancelTask, readNodeDefinitions, freeComfyResources } from './lib/api'
@@ -27,7 +27,7 @@ import { assembleGraphUI, nodeCatalog, compileGraph, projectGraph, indexOutputSl
 
 const loaded = ref(false), fatal = ref('')
 const page = ref('home'), toast = ref(''), storageError = ref('')
-const config = reactive({ workflows: [], activeId: '', drafts: {}, settings: { reducedMotion: false, haptics: true } })
+const config = reactive({ workflows: [], activeId: '', drafts: {}, pairedAddresses: [], settings: { reducedMotion: false, haptics: true } })
 const tasks = ref([]), draft = ref(null), importing = ref(false), testing = ref(false), busy = ref(false)
 const values = reactive({}), files = reactive({})
 const selectedTaskId = ref(''), filter = ref('all'), favoriteOnly = ref(false), workflowFilter = ref('')
@@ -44,6 +44,13 @@ const reload = () => window.location.reload()
 const characterMode = ref('image')
 const apiKeyInput = ref(''), keySaved = ref(false)
 const pairingInput=ref('')
+const pairedComputers=ref([]), clearingPairing=ref(false)
+let pairingScan=0
+const hasSavedPairing=computed(()=>pairedComputers.value.includes(draft.value?.address))
+function pairingLabel(address) {
+  const url=new URL(address)
+  return url.host + ' · ' + url.pathname.split('/').at(-1)
+}
 const maskEditing = ref(null), syncing = ref(false)
 const maskBaseFile = computed(() => maskEditing.value ? files[maskEditing.value.virtualMask ? maskEditing.value.maskReference : maskEditing.value.id] : null)
 const draftBranches = computed(() => outputBranches(draft.value?.graph))
@@ -315,13 +322,60 @@ function switchConnection(workflow,remote){
   else{workflow.remoteAddress=workflow.address;workflow.address=workflow.localAddress||'';workflow.remote=false}
   workflow.connection='unchecked'
 }
-async function prepareRemote(workflow){
-  if(workflow.remote && pairingInput.value.trim()){
-    workflow.address=await saveRemotePairing(pairingInput.value);dropPeer(workflow.address);pairingInput.value='';workflow.connection='unchecked'
+async function refreshPairedComputers(workflow, autoSelect = false) {
+  const scan=++pairingScan
+  if (!workflow?.remote) { pairedComputers.value=[]; return }
+  const candidates = config.workflows.flatMap(item => [item.remote ? item.address : null, item.remoteAddress])
+  const saved=await savedRemoteAddresses([...config.pairedAddresses, ...candidates, workflow.address])
+  if (scan!==pairingScan || draft.value!==workflow || !workflow.remote) return
+  pairedComputers.value=saved
+  if (autoSelect && !workflow.address && !pairingInput.value && saved.length===1) usePairing(workflow,saved[0])
+  const discovered=saved.filter(address => !config.pairedAddresses.includes(address))
+  if (discovered.length) {
+    config.pairedAddresses.push(...discovered)
+    await persist()
   }
 }
+watch(() => draft.value?.remote ? draft.value : null, workflow => {
+  pairedComputers.value=[]
+  void refreshPairedComputers(workflow, true)
+})
+function usePairing(workflow,address) {
+  if (workflow.address===address) return
+  pairingInput.value=''
+  workflow.address=address
+  workflow.connection='unchecked'
+}
+async function prepareRemote(workflow){
+  if (!workflow.remote || !pairingInput.value.trim()) return
+  const address=await saveRemotePairing(pairingInput.value)
+  dropPeer(address)
+  workflow.address=address
+  pairingInput.value=''
+  workflow.connection='unchecked'
+  if (!config.pairedAddresses.includes(address)) {
+    config.pairedAddresses.push(address)
+    await persist()
+  }
+  await refreshPairedComputers(workflow)
+}
 async function unpairRemote(workflow){
-  try{await removeRemotePairing(workflow.address);dropPeer(workflow.address);workflow.connection='unchecked';notify('本机配对已清除，请重新填写配对信息')}catch(error){notify(error.message)}
+  const address=workflow.address
+  if (clearingPairing.value) return
+  clearingPairing.value=true
+  try {
+    await removeRemotePairing(address)
+    dropPeer(address)
+    config.pairedAddresses=config.pairedAddresses.filter(item=>item!==address)
+    for (const item of config.workflows) {
+      if (item.remote && item.address===address) item.connection='unchecked'
+    }
+    if (workflow.address===address) usePairing(workflow,'')
+    await persist()
+    await refreshPairedComputers(workflow)
+    notify('已清除这台电脑在本机的配对')
+  } catch(error) { notify(error.message) }
+  finally { clearingPairing.value=false }
 }
 function normalizeWorkflow(workflow) {
   if (workflow.provider === 'runninghub') {
@@ -437,6 +491,7 @@ async function importGraph(event) {
   } catch (error) { notify(error.message) } finally { importing.value = false; event.target.value = '' }
 }
 async function test(workflow) {
+  if (testing.value || clearingPairing.value) return
   testing.value = true
   try {
     await prepareRemote(workflow)
@@ -458,6 +513,7 @@ async function test(workflow) {
   finally { testing.value = false; if (!draft.value) await persist() }
 }
 async function saveWorkflow(equip = true) {
+  if (clearingPairing.value) return
   if (testing.value || importing.value) return notify('请等待工作流读取完成后再保存')
   try {
     const workflow = draft.value
@@ -736,8 +792,31 @@ onBeforeUnmount(() => { setCanvasFullscreen(false); for (const id of executionWa
             <section v-else class="parchment editor">
               <div class="section-heading"><h2>{{ draft.provider === 'runway' ? 'Runway 配置' : '工作流装配台' }}</h2><button class="text-button" @click="draft = null">返回列表</button></div>
               <div class="field-group"><label for="workflow-name">工作流名称</label><input id="workflow-name" v-model="draft.name" maxlength="60" /></div>
-              <div v-if="draft.provider==='comfy'" class="field-group"><label for="connection-mode">连接方式</label><select id="connection-mode" :value="draft.remote?'remote':'direct'" :disabled="testing" @change="switchConnection(draft,$event.target.value==='remote')"><option value="direct">直接访问 · 局域网 / 云端</option><option value="remote">拉图远程电脑</option></select></div><div v-if="draft.provider !== 'runninghub' && !draft.remote" class="field-group"><label for="workflow-address">{{ draft.provider === 'comfy' ? 'ComfyUI 服务地址' : 'Runway 后端地址' }}</label><input id="workflow-address" v-model="draft.address" placeholder="例如 http://192.168.1.8:8188" inputmode="url" /><small>填写电脑局域网 IP 或云端域名。手机里的 127.0.0.1 指手机自身；电脑通常需开启局域网监听。</small></div>
-              <section v-if="draft.remote" class="branch-picker"><h3>拉图远程配对</h3><p class="muted">电脑端安装拉图连接组件，手机优先建立 P2P；直连失败自动使用 HTTPS 中继。手机无需 VPN。</p><div class="field-group"><label for="remote-pair">手机配对 JSON</label><input id="remote-pair" :disabled="testing" type="password" v-model="pairingInput" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="粘贴 phone-pairing.json 的完整内容"/><small>凭据保存在本机加密存储，不写入任务和工作流。</small></div><p v-if="draft.address" class="muted pairing-address">已配置：{{ draft.address }}</p><button v-if="draft.address" class="text-button" @click="unpairRemote(draft)">清除本机配对</button><p class="muted">P2P 上传目标 500 MiB、原文件下载目标 2 GiB；中继仍限 30/32 MiB。实际容量受电脑端配置和存储影响；无公网中继地址时无法异地访问。</p></section>
+              <div v-if="draft.provider==='comfy'" class="field-group"><label for="connection-mode">连接方式</label><select id="connection-mode" :value="draft.remote?'remote':'direct'" :disabled="testing || clearingPairing" @change="switchConnection(draft,$event.target.value==='remote')"><option value="direct">直接访问 · 局域网 / 云端</option><option value="remote">拉图远程电脑</option></select></div><div v-if="draft.provider !== 'runninghub' && !draft.remote" class="field-group"><label for="workflow-address">{{ draft.provider === 'comfy' ? 'ComfyUI 服务地址' : 'Runway 后端地址' }}</label><input id="workflow-address" v-model="draft.address" placeholder="例如 http://192.168.1.8:8188" inputmode="url" /><small>填写电脑局域网 IP 或云端域名。手机里的 127.0.0.1 指手机自身；电脑通常需开启局域网监听。</small></div>
+              <section v-if="draft.remote" class="branch-picker">
+                <h3>拉图远程配对</h3>
+                <p class="muted">同一台电脑配对一次，可用于多个工作流。</p>
+                <div v-if="pairedComputers.length" class="field-group">
+                  <label for="paired-computer">已配对的电脑</label>
+                  <select id="paired-computer" :value="hasSavedPairing ? draft.address : ''" :disabled="testing || clearingPairing"
+                    @change="usePairing(draft, $event.target.value)">
+                    <option value="">选择电脑或粘贴新配对</option>
+                    <option v-for="address in pairedComputers" :key="address" :value="address">{{ pairingLabel(address) }}</option>
+                  </select>
+                </div>
+                <div class="field-group">
+                  <label for="remote-pair">手机配对 JSON</label>
+                  <input id="remote-pair" :disabled="testing || clearingPairing" type="password" v-model="pairingInput"
+                    autocomplete="off" autocapitalize="off" spellcheck="false"
+                    :placeholder="hasSavedPairing ? '已配对，可留空' : '粘贴 phone-pairing.json 的完整内容'"/>
+                  <small v-if="hasSavedPairing">已保存此电脑的配对，更新或导入工作流时可直接使用。</small>
+                  <small v-else>首次连接此电脑时填写。凭据保存在本机加密存储。</small>
+                </div>
+                <p v-if="draft.address" class="muted pairing-address">已配置：{{ draft.address }}</p>
+                <button v-if="hasSavedPairing" class="text-button" :disabled="testing || clearingPairing"
+                  @click="unpairRemote(draft)">清除这台电脑的本机配对</button>
+                <p class="muted">电脑端安装拉图连接组件。P2P 上传目标 500 MiB、原文件下载目标 2 GiB。HTTPS 中继仍限 30/32 MiB，实际容量受电脑端配置和存储影响。</p>
+              </section>
               <template v-if="draft.provider === 'runninghub'">
                 <p class="muted">RunningHub · 官方平台 API。保留完整工作流，在运行页控制执行路径。</p>
                 <div class="field-group"><label for="runninghub-workflow">工作流链接或 ID</label><input id="runninghub-workflow" v-model="draft.workflowId" inputmode="url" placeholder="https://www.runninghub.cn/workflow/数字ID" /><small>支持完整网页链接，自动去除来源参数。接口域名固定为 www.runninghub.cn。</small></div>
@@ -749,10 +828,10 @@ onBeforeUnmount(() => { setCanvasFullscreen(false); for (const id of executionWa
               <p v-if="draft.canvas && !draft.graph" class="notice">原始画布已读取，可保存后预览。导入同一工作流的 API JSON 即可操作参数和提交。</p>
               <details v-if="draft.graph" class="parchment"><summary>控件与画布信息</summary><p class="muted">API JSON 通常不含完整选项和分组。服务端 object_info 提供类型/下拉/端口；普通画布 JSON 提供分组名称和端口信息，原执行图仍以 API JSON 为准。</p><button class="wood-button" :disabled="syncing" @click="syncDefinitions(draft)">{{ syncing ? '正在读取节点定义…' : '同步控件选项' }}</button><label class="metadata-import">导入节点定义<input type="file" accept=".json" aria-label="导入节点定义" @change="importDefinitions($event)" /></label><label class="metadata-import">补充画布分组信息<input type="file" accept=".json" aria-label="补充画布分组信息" @change="importDefinitions($event,true)" /></label></details>
               <div v-if="draft.graph" class="assembly-stats"><span>{{ draft.nodeCount }}<small>节点</small></span><span>{{ draft.fields.filter(f => f.enabled !== false && ['image','video','audio'].includes(f.kind)).length }}<small>素材输入</small></span><span>{{ draft.fields.filter(f => f.enabled !== false && f.kind === 'textarea').length }}<small>文本输入</small></span><span>{{ draft.fields.length }}<small>输入字段</small></span></div>
-              <button class="wood-button wide" :disabled="testing || (draft.provider !== 'runninghub' && !draft.address && !(draft.remote && pairingInput))" @click="test(draft)"><GameIcon name="wifi" />{{ testing ? '正在连接与读取…' : draft.provider === 'runninghub' ? '验证密钥 · 读取云端工作流' : '测试连接 · 完善自动装配' }}</button>
+              <button class="wood-button wide" :disabled="testing || clearingPairing || (draft.provider !== 'runninghub' && !draft.address && !(draft.remote && pairingInput))" @click="test(draft)"><GameIcon name="wifi" />{{ testing ? '正在连接与读取…' : draft.provider === 'runninghub' ? '验证密钥 · 读取云端工作流' : '测试连接 · 完善自动装配' }}</button>
               <div v-for="warning in draft.warnings" :key="warning" class="notice">{{ warning }}</div>
               <details v-if="draft.fields.length" class="field-mapping"><summary>调整界面模块（{{ draft.fields.length }}）</summary><p class="muted">常见节点已自动装配。特殊节点可更改模块类型和中文名；连接线保持不变。</p><div v-for="field in draft.fields" :key="field.id" class="mapping-row"><div><strong>{{ field.nodeTitle }}</strong><small>节点 {{ field.nodeId || '模块' }} · {{ field.name }}</small></div><input v-model="field.label" @change="field.customLabel = true" :aria-label="field.name + '显示名称'" /><select v-model="field.kind" :aria-label="field.name + '输入类型'" @change="field.customKind = true"><option v-for="kind in types" :key="kind" :value="kind">{{ ({ textarea:'提示词/多行文本',image:'图片上传',video:'视频上传',audio:'音频上传',number:'数值',select:'下拉选择',toggle:'开关',text:'单行文本' })[kind] }}</option></select><label class="check-label"><input type="checkbox" v-model="field.enabled" />启用字段</label><label class="check-label"><input type="checkbox" v-model="field.advanced" @change="field.customAdvanced = field.advanced" />高级参数</label></div></details>
-              <div class="button-row sticky-actions"><button class="wood-button" @click="saveWorkflow(false)">保存配置</button><button class="gold-button" :disabled="importing || testing" @click="saveWorkflow(true)"><GameIcon name="check" />保存并装配</button></div>
+              <div class="button-row sticky-actions"><button class="wood-button" :disabled="clearingPairing" @click="saveWorkflow(false)">保存配置</button><button class="gold-button" :disabled="importing || testing || clearingPairing" @click="saveWorkflow(true)"><GameIcon name="check" />保存并装配</button></div>
             </section>
           </template>
 

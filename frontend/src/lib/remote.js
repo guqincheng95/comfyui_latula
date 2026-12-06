@@ -20,10 +20,20 @@ export async function saveRemotePairing(value){
  else session.set(address,token)
  return address
 }
+async function pairedToken(address) {
+ return Capacitor.isNativePlatform() ? (await vault.get({slot:address})).value : session.get(address)
+}
+export async function savedRemoteAddresses(candidates) {
+ const addresses=new Set()
+ for(const candidate of candidates) {
+  try { addresses.add(remoteAddress(candidate)) } catch { /* Ignore old or invalid addresses. */ }
+ }
+ const saved=await Promise.allSettled([...addresses].map(async address => await pairedToken(address) ? address : null))
+ return saved.filter(result=>result.status==='fulfilled' && result.value).map(result=>result.value)
+}
 export async function remoteHeaders(address){
  if(!address)return {}
- address=remoteAddress(address)
- const value=Capacitor.isNativePlatform()?(await vault.get({slot:address})).value:session.get(address)
+ const value=await pairedToken(remoteAddress(address))
  if(!value)throw new Error('此电脑尚未配对，请在装配台重新填写手机配对 JSON')
  return {Authorization:'Bearer '+value}
 }
