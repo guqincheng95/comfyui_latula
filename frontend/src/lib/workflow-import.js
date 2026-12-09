@@ -1,5 +1,5 @@
 import { parseWorkflow } from './workflow.js'
-import { compatibleCanvas, normalizedWorkflowName, parseCanvasMetadata, readCanvasWorkflow, workflowDisplayName } from './workflow-canvas.js'
+import { canvasMatchError, compatibleCanvas, normalizedWorkflowName, parseCanvasMetadata, readCanvasWorkflow, workflowDisplayName } from './workflow-canvas.js'
 
 const maxFileBytes = 4 * 1024 * 1024
 
@@ -65,7 +65,7 @@ export function planWorkflowBatch(entries, workflows, overwrite) {
     const finalGraph = graph || existing?.graph
     const finalCanvas = layout || existing?.canvas
     if (finalGraph && finalCanvas && !compatibleCanvas(finalGraph, finalCanvas)) {
-      return { ...row, issue: 'API 与画布的节点不匹配，请核对文件' }
+      return { ...row, issue: canvasMatchError(finalGraph, finalCanvas) }
     }
     if (!graph && !layout) return { ...row, issue: '同名版本已存在，已保留原文件' }
     return {

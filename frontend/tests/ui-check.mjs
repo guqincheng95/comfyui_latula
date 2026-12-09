@@ -28,7 +28,7 @@ await page.getByRole('button',{name:'测试连接 · 完善自动装配'}).click
 await page.getByRole('button',{name:'测试连接 · 完善自动装配'}).waitFor()
 const baseCanvas = { nodes: [
   { id: 1, type: 'LoadImage', pos: [340, 210] },
-  { id: 2, type: 'CLIPTextEncode', title: '主提示词节点', mode: 4, pos: [340, 36], outputs: [{ name: 'CONDITIONING', type: 'CONDITIONING' }] },
+  { id: 2, type: 'CLIPTextEncode', title: '主提示词节点', pos: [340, 36], outputs: [{ name: 'CONDITIONING', type: 'CONDITIONING' }] },
   { id: 4, type: 'KSampler', pos: [650, 60], inputs: [{ name: 'positive', type: 'CONDITIONING' }] },
   { id: 3, type: 'CLIPTextEncode', pos: [340, 365] },
   { id: 6, type: 'VAEEncode', pos: [650, 235] },
@@ -40,7 +40,7 @@ const baseCanvas = { nodes: [
 ], links: [[80, 2, 0, 4, 0, 'CONDITIONING']],
 groups: [{ title: '采样区域', bounding: [302, 0, 650, 420] }] }
 await page.getByLabel('导入工作流文件').setInputFiles({name:'协议验证工作流.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(baseCanvas))})
-await page.getByText('已将原始布局接入同一个工作流',{exact:true}).waitFor()
+await page.getByText(/^已将原始布局接入同一个工作流/).waitFor()
 await page.getByLabel('工作流名称',{exact:true}).fill('协议验证工作流')
 await page.screenshot({path:path.join(root,'test-results/assembly-390.png'),fullPage:true})
 await page.getByRole('button',{name:'保存并装配',exact:true}).click()
@@ -77,14 +77,27 @@ assert.ok(await diagram.locator('.canvas-wires path').count()>0)
 const canvasPrompt = diagram.locator('[data-canvas-node="2"]')
 assert.equal(await canvasPrompt.getAttribute('class'),'canvas-node enabled')
 const before = await canvasPrompt.evaluate(el=>el.style.left)
-const box = await canvasPrompt.boundingBox()
-await page.mouse.move(box.x+box.width/2,box.y+box.height/2)
-await page.mouse.down()
-await page.mouse.move(box.x+box.width/2+34,box.y+box.height/2+16,{steps:5})
-await page.mouse.up()
+const middle = async () => { const b = await canvasPrompt.boundingBox(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 } }
+const dragNode = async (dx, dy) => { const c = await middle(); await page.mouse.move(c.x, c.y); await page.mouse.down(); await page.mouse.move(c.x + dx, c.y + dy, { steps: 5 }); await page.mouse.up() }
+// An unselected node never moves: dragging it pans the canvas instead.
+const screenBefore = await middle()
+await dragNode(34, 16)
+assert.equal(await canvasPrompt.evaluate(el=>el.style.left), before)
+assert.notDeepEqual(await middle(), screenBefore)
+assert.equal(await diagram.locator('.canvas-selection').count(), 0)
+// One tap selects without opening the editor; only then can the node be dragged.
+await canvasPrompt.click()
+assert.match(await canvasPrompt.getAttribute('class'), /is-selected/)
+assert.equal(await page.getByRole('dialog').count(), 0)
+await diagram.locator('.canvas-selection').waitFor()
+await dragNode(34, 16)
 const after=await canvasPrompt.evaluate(el=>el.style.left)
 assert.notEqual(after,before)
-await canvasPrompt.press('Enter')
+// Double tap opens the editor, centred in the viewport rather than docked at the bottom.
+await canvasPrompt.dblclick()
+const sheet = await page.locator('.canvas-inspector').boundingBox()
+if (sheet.height < 600) assert.ok(Math.abs(sheet.y + sheet.height / 2 - 422) < 45, 'node editor should be vertically centred')
+assert.equal(await page.getByRole('button',{name:/^运行到此节点/}).count(), 1)
 await page.getByRole('dialog',{name:'主提示词节点'}).getByLabel('正向提示词',{exact:true}).fill('画布与表单共享参数')
 await page.getByRole('button',{name:'关闭节点',exact:true}).click()
 await diagram.locator('[data-canvas-node="4"]').press('Enter')

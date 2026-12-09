@@ -129,10 +129,10 @@ jobs:
       - run: pip install -c remote/tests/webrtc-ci-constraints.txt websocket-client -r remote/requirements.txt -r remote/comfyui_latula_connector/requirements.txt
       - name: Pin the previous signed APK for the storage migration test
         run: |
-          prior="$RUNNER_TEMP/latula-v0.06.5-test.apk"
+          prior="$RUNNER_TEMP/latula-v0.06.6-test.apk"
           curl --fail --show-error --silent --location --retry 3 \
-            'https://github.com/guqincheng95/comfyui_latula/releases/download/v0.06.5/latula-v0.06.5-test.apk' --output "$prior"
-          echo "918674114dfc3902a80687809162ffd4df3717fa9039cdc28cbf30181d6cb579  $prior" | sha256sum -c -
+            'https://github.com/guqincheng95/comfyui_latula/releases/download/v0.06.6/latula-v0.06.6-test.apk' --output "$prior"
+          echo "e511f30df90274e27622445f6d34787767a9f5144b20bc009103f8e0c7a0b4c2  $prior" | sha256sum -c -
           echo "ANDROID_PREVIOUS_APK_PATH=$prior" >> "$GITHUB_ENV"
       - name: Enable hardware acceleration
         run: |

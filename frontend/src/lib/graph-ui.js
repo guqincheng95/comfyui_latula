@@ -34,23 +34,24 @@ export function nodeCatalog(graph, server = {}) {
   return result
 }
 export { parseCanvasMetadata } from './workflow-canvas.js'
+// ComfyUI bypass rule: each output takes the first connected input of the same type.
+// With no such input the output has no value, so the link is dropped (null) instead of failing.
 export function bypassLinks(graph, id, catalog = {}, canvas = {}, outputSlots) {
   const node = graph[id], schema = catalog[node?.class_type], definition = defs(schema)
   if (!node) throw new Error('节点不存在')
   const outputs = schema?.output || canvas.nodes?.[id]?.outputs?.map(p => p.type)
   const used = outputSlots ? [...(outputSlots.get(id) || [])] : [...new Set(Object.values(graph).flatMap(n => Object.values(n.inputs).filter(v => isLink(v, graph) && String(v[0]) === id).map(v => v[1])))]
+  if (!used.length) throw new Error('此节点没有需要透传的输出，使用停用控制')
   const inputs = Object.entries(node.inputs).filter(([, v]) => isLink(v, graph))
   const result = {}
   for (const slot of used) {
     const type = outputs?.[slot]
-    const candidates = inputs.filter(([name]) => {
+    const match = inputs.find(([name]) => {
       const t = definition[name]?.[0] || canvas.nodes?.[id]?.inputs?.find(p => p.name === name)?.type
-      return type && type !== '*' && t === type
+      return type && (type === '*' || t === '*' || t === type)
     })
-    if (candidates.length !== 1) throw new Error('节点「' + (node._meta?.title || node.class_type) + '」的旁路连线无法唯一确定，需要完整端口定义')
-    result[slot] = candidates[0][1]
+    result[slot] = match ? match[1] : null
   }
-  if (!used.length) throw new Error('此节点没有需要透传的输出，使用停用控制')
   return result
 }
 export function indexOutputSlots(graph) {
@@ -68,16 +69,21 @@ function traceGraph(input, runtime, catalog, canvas, switchValue, includeNodes, 
   const graph = {}, visited = new Set(), visiting = new Set(), controls = new Set(), bypass = new Map()
   const modes = runtime.nodeModes || {}
   const roots = runtime.outputs || []
+  let blocked
+  const label = node => node._meta?.title || node.class_type
 
+  // Returns the real [source, slot], or null when muted / un-passable: the link is then dropped.
   function resolve(link, chain = new Set()) {
     const [source, slot] = link, id = String(source), node = input[id]
     if (!node) throw new Error('连接源节点不存在：' + id)
     if (chain.has(id)) throw new Error('旁路或开关形成了循环连接')
-    if (modes[id] === 'muted') throw new Error('当前执行路径依赖已停用的节点「' + (node._meta?.title || node.class_type) + '」，请启用或选择其他模块')
+    if (modes[id] === 'muted') { controls.add(id); blocked = id; return null }
     if (modes[id] === 'bypass') {
       controls.add(id)
       if (!bypass.has(id)) bypass.set(id, bypassLinks(input, id, catalog, canvas, outputSlots))
-      return resolve(bypass.get(id)[slot], new Set(chain).add(id))
+      const next = bypass.get(id)[slot]
+      if (!next) { blocked = id; return null }
+      return resolve(next, new Set(chain).add(id))
     }
     if (node.class_type === 'ComfySwitchNode' && slot === 0) {
       const enabled = switchValue(id, node)
@@ -103,6 +109,14 @@ function traceGraph(input, runtime, catalog, canvas, switchValue, includeNodes, 
     for (const [name, value] of Object.entries(node.inputs)) {
       if (!isLink(value, input)) continue
       const resolved = resolve(value)
+      if (!resolved) {
+        if (catalog[node.class_type]?.input?.required?.[name]) {
+          const source = input[blocked], state = modes[blocked] === 'muted' ? '停用' : '旁路'
+          throw new Error('当前执行路径依赖已' + state + '的节点「' + label(source) + '」：「' + label(node) + '」的必填输入「' + name + '」没有可替代的来源，请启用该节点')
+        }
+        if (inputs) delete inputs[name]
+        continue
+      }
       if (inputs) inputs[name] = resolved
     }
     if (includeNodes) graph[id] = { ...node, inputs }
@@ -126,12 +140,49 @@ export function projectGraph(graph, switchFields, values, runtime, catalog, canv
     return field ? values[field.id] ?? field.default : node.inputs.switch
   }, false, outputSlots).visible
 }
+const SAVE_OUTPUT = /^(SaveImage|SaveVideo|SaveAudio|VHS_VideoCombine)$/
+const PREVIEW_OUTPUT = /^(PreviewImage|PreviewAny|PreviewVideo|PreviewAudio)$/
+const PLAIN_TYPES = new Set(['INT', 'FLOAT', 'STRING', 'BOOLEAN', 'COMBO'])
+// An output node counts only when its connection ports are wired; an orphan SaveImage cannot run.
+function wiredOutput(graph, node, schema) {
+  const required = Object.entries(schema?.input?.required || {}).filter(([, d]) => typeof d?.[0] === 'string' && !PLAIN_TYPES.has(d[0]))
+  if (required.length) return required.every(([name]) => isLink(node.inputs[name], graph))
+  return Object.values(node.inputs).some(v => isLink(v, graph))
+}
 export function runtimeOutputs(graph, catalog = {}, canvas = {}) {
-  const saved = Object.entries(graph).filter(([, n]) => catalog[n.class_type]?.output_node || /^(SaveImage|SaveVideo|SaveAudio|VHS_VideoCombine)$/.test(n.class_type))
-  return (saved.length ? saved : Object.entries(graph).filter(([, n]) => n.class_type === 'PreviewImage')).map(([id, node], i) => {
+  const found = Object.entries(graph).flatMap(([id, node]) => {
+    const preview = PREVIEW_OUTPUT.test(node.class_type)
+    if (!preview && !(catalog[node.class_type]?.output_node || SAVE_OUTPUT.test(node.class_type))) return []
+    if (!wiredOutput(graph, node, catalog[node.class_type])) return []
     const group = canvas.groups?.filter(g => g.nodes.includes(id)).sort((a, b) => a.nodes.length - b.nodes.length)[0]
-    return { id, label: group?.title || node._meta?.title || node.class_type + ' ' + (i + 1) }
-  })
+    return [{ id, kind: preview ? 'preview' : 'save', label: group?.title || node._meta?.title || node.class_type }]
+  }).sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'save' ? -1 : 1) || Number(a.id) - Number(b.id) || String(a.id).localeCompare(b.id))
+  const seen = new Map()
+  for (const item of found) seen.set(item.label, (seen.get(item.label) || 0) + 1)
+  // Equal labels (two "保存图像") would be indistinguishable on the run page.
+  return found.map(item => seen.get(item.label) > 1 ? { ...item, label: item.label + ' · 节点 ' + item.id } : item)
+}
+// Saved outputs run by default; previews only when the workflow has nothing to save.
+export function defaultOutputs(modules) {
+  const saved = modules.filter(item => item.kind === 'save')
+  return (saved.length ? saved : modules).map(item => item.id)
+}
+
+// Run up to one node: wire a temporary preview onto its first image / mask output.
+export function previewTarget(graph, id, catalog = {}, canvas = {}) {
+  const node = graph[id]
+  if (!node) throw new Error('这个节点没有对应的 API 节点，无法单独运行')
+  if (PREVIEW_OUTPUT.test(node.class_type) || SAVE_OUTPUT.test(node.class_type) || catalog[node.class_type]?.output_node) {
+    return { graph, outputId: String(id) }
+  }
+  const types = catalog[node.class_type]?.output || canvas.nodes?.[id]?.outputs?.map(p => p.type) || []
+  const slot = types.findIndex(type => type === 'IMAGE' || type === 'MASK')
+  if (slot < 0) throw new Error('「' + (node._meta?.title || node.class_type) + '」没有图像或遮罩输出，暂不能单独预览')
+  const result = copy(graph)
+  let next = Math.max(0, ...Object.keys(result).map(Number).filter(Number.isSafeInteger)) + 1
+  const create = (class_type, inputs) => { while (result[String(next)]) next++; const key = String(next++); result[key] = { class_type, inputs, _meta: { title: '临时预览' } }; return key }
+  const source = types[slot] === 'MASK' ? [create('MaskToImage', { mask: [String(id), slot] }), 0] : [String(id), slot]
+  return { graph: result, outputId: create('PreviewImage', { images: source }) }
 }
 export function assembleGraphUI(graph, server = {}, previous = [], canvas = {}) {
   const catalog = nodeCatalog(graph, server), result = assembleWorkflow(graph, catalog), old = new Map(previous.map(f => [f.id, f]))

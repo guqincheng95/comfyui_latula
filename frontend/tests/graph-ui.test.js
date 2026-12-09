@@ -52,7 +52,7 @@ test('multi-image and mask files are injected as typed loader links, never as IM
  assert.equal(compiled[mask[0]].class_type,'LoadImageMask');assert.equal(compiled[mask[0]].inputs.channel,'red')
  assert.deepEqual(compiled['5'].inputs.image,['2',0]);assert.equal(compiled['1'].inputs.image,'base.png')
 })
-test('unambiguous types required for bypass and selected switch branch suppresses unused controls',()=>{
+test('first matching input is passed through and selected switch branch suppresses unused controls',()=>{
  const graph={
  'a':{class_type:'Source',inputs:{}},'b':{class_type:'Source',inputs:{}},
  'c':{class_type:'Ambiguous',inputs:{left:['a',0],right:['b',0]}},
@@ -60,7 +60,7 @@ test('unambiguous types required for bypass and selected switch branch suppresse
  'o':{class_type:'SaveImage',inputs:{images:['s',0]}}
  }
  const catalog={Ambiguous:{input:{required:{left:['IMAGE'],right:['IMAGE']}},output:['IMAGE']}}
- assert.throws(()=>bypassLinks(graph,'c',catalog),/唯一确定/)
+ assert.deepEqual(bypassLinks(graph,'c',catalog),{0:['a',0]}) // ComfyUI rule: first connected input of the same type
  const ui=assembleGraphUI(graph),result=compileGraph(graph,ui.fields,defaults(ui.fields),{outputs:['o']},catalog)
  assert.equal(result.graph.c,undefined);assert.equal(result.graph.b,undefined);assert.deepEqual(result.graph.o.inputs.images,['a',0]);assert.ok(result.visible.has('s'))
 })

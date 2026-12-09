@@ -5,8 +5,9 @@ const props = defineProps({
   scene: { type: Object, required: true }, prefix: String, positions: { type: Object, default: () => ({}) },
   modes: { type: Object, default: () => ({}) }, execution: Object, fullscreen: Boolean, dialogOpen: Boolean,
 })
-const emit = defineEmits(['select', 'move', 'fullscreen'])
-const viewport = ref(null), drag = ref(null)
+const emit = defineEmits(['edit', 'move', 'fullscreen', 'run-node'])
+const viewport = ref(null), drag = ref(null), selectedId = ref(null)
+let lastTap = { id: null, time: 0 }
 const view = reactive({ x: 0, y: 0, zoom: 1 })
 const pointers = new Map()
 let gesture, observer
@@ -26,6 +27,7 @@ const edges = computed(() => {
     return [{ ...link, key: link.id + ':' + index, d: `M ${x1} ${y1} C ${x1 + curve} ${y1}, ${x2 - curve} ${y2}, ${x2} ${y2}` }]
   })
 })
+const selected = computed(() => nodes.value.find(node => node.id === selectedId.value) || null)
 const modeFor = node => node.execId ? props.modes[node.execId] || 'enabled'
   : ({ 2: 'muted', 4: 'bypass' })[node.mode] || 'enabled'
 const isRunning = node => Boolean(props.execution?.node && (node.execId === props.execution.node
@@ -71,7 +73,8 @@ function start(event) {
     gesture = { kind: 'pinch', ...pinch(), zoom: view.zoom, panX: view.x, panY: view.y }
   } else {
     const node = nodes.value.find(item => item.id === id)
-    gesture = { kind: node ? 'node' : 'pan', node, origin, panX: view.x, panY: view.y, moved: false }
+    // Touch safety: only an already selected node can be dragged; any other drag moves the canvas.
+    gesture = { kind: node && node.id === selectedId.value ? 'node' : 'pan', node, origin, panX: view.x, panY: view.y, moved: false }
   }
 }
 function move(event) {
@@ -88,7 +91,7 @@ function move(event) {
     const dx = current.x - gesture.origin.x, dy = current.y - gesture.origin.y
     if (!gesture.moved && Math.hypot(dx, dy) < 5) return
     gesture.moved = true
-    if (gesture.node) {
+    if (gesture.kind === 'node') {
       drag.value = { id: gesture.node.id, x: gesture.node.x + dx / view.zoom, y: gesture.node.y + dy / view.zoom }
     } else {
       view.x = gesture.panX + dx
@@ -96,11 +99,18 @@ function move(event) {
     }
   }
 }
+function tapNode(node) {
+  const now = performance.now()
+  selectedId.value = node.id
+  // Two quick taps on the same node open its editor.
+  if (lastTap.id === node.id && now - lastTap.time < 360) { lastTap = { id: null, time: 0 }; emit('edit', node); return }
+  lastTap = { id: node.id, time: now }
+}
 function finish(event) {
   if (!pointers.delete(event.pointerId)) return
-  if (gesture?.kind === 'node' && event.type === 'pointerup') {
-    if (drag.value) emit('move', drag.value)
-    else if (!gesture.moved) emit('select', gesture.node)
+  if (gesture && gesture.kind !== 'pinch' && event.type === 'pointerup') {
+    if (gesture.kind === 'node' && drag.value) emit('move', drag.value)
+    else if (!gesture.moved) { if (gesture.node) tapNode(gesture.node); else selectedId.value = null }
   }
   if (!pointers.size) {
     drag.value = null
@@ -113,7 +123,7 @@ onMounted(() => {
   fit()
 })
 onBeforeUnmount(() => observer?.disconnect())
-watch(() => props.scene, fit, { flush: 'post' })
+watch(() => props.scene, () => { if (!props.scene.nodes.some(node => node.id === selectedId.value)) selectedId.value = null; fit() }, { flush: 'post' })
 </script>
 
 <template>
@@ -143,9 +153,9 @@ watch(() => props.scene, fit, { flush: 'post' })
           <path v-for="edge in edges" :key="edge.key" :d="edge.d" :stroke="wireColor(edge.type)" />
         </svg>
         <button v-for="node in nodes" :key="node.id" :data-canvas-node="node.id" type="button"
-          class="canvas-node" :class="[modeFor(node), { 'is-running': isRunning(node), 'is-note': !!node.note }]"
+          class="canvas-node" :class="[modeFor(node), { 'is-running': isRunning(node), 'is-note': !!node.note, 'is-selected': node.id === selectedId }]"
           :style="{ left: node.x + 'px', top: node.y + 'px', width: node.w + 'px', height: node.h + 'px' }"
-          @click="!$event.detail && emit('select', node)">
+          @click="!$event.detail && emit('edit', node)">
           <span class="canvas-node-title">{{ node.title }}</span>
           <span v-if="isRunning(node)" class="node-running-text">
             {{ execution.total ? execution.step + ' / ' + execution.total + ' 步' : '执行中' }}
@@ -158,6 +168,12 @@ watch(() => props.scene, fit, { flush: 'post' })
           </span>
         </button>
       </div>
+    </div>
+    <div v-if="selected" class="canvas-selection" role="toolbar" aria-label="已选节点">
+      <span class="canvas-selection-title">{{ selected.title }}</span>
+      <button type="button" @click="emit('edit', selected)">编辑</button>
+      <button v-if="selected.execId" type="button" @click="emit('run-node', selected)">运行到此</button>
+      <button type="button" aria-label="取消选择" @click="selectedId = null">✕</button>
     </div>
   </section>
 </template>
@@ -206,5 +222,13 @@ watch(() => props.scene, fit, { flush: 'post' })
 .canvas-node.is-running { border-color: #99e8ab; box-shadow: 0 0 14px #8ce39c, 0 0 2px 2px #8ce39c; }
 .node-running-text { color: #b7ffca; }
 .canvas-node.is-note { background: #403324; border-color: #a6864d; }
+.canvas-node.is-selected { border-color: #ffd37a; box-shadow: 0 0 0 3px #ffd37a66, 0 5px 12px #0007; }
+.canvas-selection {
+  position: absolute; z-index: 2; left: 50%; bottom: calc(10px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  display: flex; align-items: center; gap: 6px; max-width: calc(100% - 20px); padding: 6px 8px;
+  background: #171f2cf2; border: 1px solid #b48748; border-radius: 8px; box-shadow: 0 4px 14px #000a;
+}
+.canvas-selection-title { min-width: 0; max-width: 40vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #ffdfaa; font-size: 13px; }
+.canvas-selection button { flex: none; min-height: 40px; min-width: 40px; padding: 4px 11px; border: 1px solid #9b784b; border-radius: 6px; background: #403529; color: #f1d8a0; font-size: 13px; }
 .canvas-note { display: -webkit-box; position: absolute; top: 44px; left: 10px; right: 10px; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; font-size: 13px; }
 </style>

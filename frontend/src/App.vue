@@ -7,8 +7,9 @@ import GameIcon from './components/GameIcon.vue'
 import ModuleFields from './components/ModuleFields.vue'
 import WorkflowCanvas from './components/WorkflowCanvas.vue'
 import WorkflowFiles from './components/WorkflowFiles.vue'
+import WorkflowPairing from './components/WorkflowPairing.vue'
 import { planWorkflowBatch, readWorkflowBatch, readWorkflowFile, workflowFileKinds } from './lib/workflow-import'
-import { buildCanvasScene, compatibleCanvas, normalizedWorkflowName, openCanvasScope } from './lib/workflow-canvas'
+import { buildCanvasScene, canvasMatchError, canvasNodeStates, compareCanvasToApi, compatibleCanvas, normalizedWorkflowName, openCanvasScope, workflowDisplayName } from './lib/workflow-canvas'
 import { watchComfyExecution } from './lib/execution-events'
 import WorkbenchNode from './components/WorkbenchNode.vue'
 import WorkbenchModule from './components/WorkbenchModule.vue'
@@ -25,7 +26,7 @@ import { checkConnection, submitTask, queryTask, cancelTask, readNodeDefinitions
 import { downloadOutput, clearNativeCache, readOutputBlob } from './lib/media'
 import { RUNNINGHUB_ORIGIN, runningHubId, outputBranches, assembleRunningHub, scopeGraph } from './lib/runninghub'
 import { getRunningHubKey, setRunningHubKey, clearRunningHubKey } from './lib/credentials'
-import { assembleGraphUI, nodeCatalog, compileGraph, projectGraph, indexOutputSlots, runtimeOutputs, bypassLinks, parseCanvasMetadata } from './lib/graph-ui'
+import { assembleGraphUI, nodeCatalog, compileGraph, projectGraph, indexOutputSlots, runtimeOutputs, defaultOutputs, previewTarget, bypassLinks, parseCanvasMetadata } from './lib/graph-ui'
 
 const loaded = ref(false), fatal = ref('')
 const page = ref('home'), toast = ref(''), storageError = ref('')
@@ -369,7 +370,7 @@ async function saveBatch() {
     const defaultConnection = draft.value
     await prepareRemote(defaultConnection)
     if (defaultConnection.address) normalizeWorkflow(defaultConnection)
-    const imported = new Map()
+    const imported = new Map(); let synced = 0
     for (const row of batchPlan.value) {
       if (row.issue) continue
       const workflow = row.existing ? copy(row.existing) : freshWorkflow('comfy', row.name)
@@ -381,6 +382,7 @@ async function saveBatch() {
       if (row.canvas) workflow.canvas = row.canvas
       if (row.graph) installGraph(workflow, row.graph)
       else rebuild(workflow)
+      synced += syncCanvasModes(workflow)
       workflow.updatedAt = Date.now()
       imported.set(workflow.id, workflow)
     }
@@ -392,7 +394,7 @@ async function saveBatch() {
     for (const id of imported.keys()) quickSwitchFiles.delete(id)
     batchSaving.value = false
     closeAssembly()
-    notify('已导入 ' + count + ' 个工作流')
+    notify('已导入 ' + count + ' 个工作流' + (synced ? '，已按画布同步 ' + synced + ' 个节点的旁路/停用状态' : ''))
   } catch (error) {
     notify(error.message || '工作流保存失败')
   } finally { batchSaving.value = false }
@@ -493,9 +495,38 @@ function rebuild(workflow) {
   delete result.catalog
   Object.assign(workflow, result)
   workflow.branchNames ||= {}
-  const roots = runtimeOutputs(workflow.graph, nodeCatalog(workflow.graph, workflow.objectInfo), workflow.canvas).map(m => m.id)
-  workflow.runtime ||= { outputs: workflow.outputId ? [workflow.outputId] : workflow.provider === 'comfy' ? roots : [], nodeModes: {} }
+  const modules = runtimeOutputs(workflow.graph, nodeCatalog(workflow.graph, workflow.objectInfo), workflow.canvas), roots = modules.map(m => m.id)
+  workflow.runtime ||= { outputs: workflow.outputId ? [workflow.outputId] : workflow.provider === 'comfy' ? defaultOutputs(modules) : [], nodeModes: {} }
+  const before = workflow.runtime.outputs.length
   workflow.runtime.outputs = workflow.runtime.outputs.filter(id => roots.includes(id)); workflow.runtime.nodeModes ||= {}
+  // A saved choice that no longer exists (orphan output) falls back to the defaults instead of an empty run.
+  if (before && !workflow.runtime.outputs.length && workflow.provider === 'comfy') workflow.runtime.outputs = defaultOutputs(modules)
+}
+// The canvas is the editor's truth: bypass / mute saved there carry over to the API run.
+function syncCanvasModes(workflow) {
+  if (!workflow.graph || !workflow.canvas || !workflow.runtime) return 0
+  const states = canvasNodeStates(workflow.graph, workflow.canvas)
+  for (const { id, mode } of states) workflow.runtime.nodeModes[id] = mode
+  return states.length
+}
+const pairings = computed(() => new Map(config.workflows.filter(w => w.provider === 'comfy').map(w => {
+  const key = normalizedWorkflowName(w.name)
+  const duplicates = config.workflows.filter(o => o.id !== w.id && o.provider === 'comfy' && normalizedWorkflowName(o.name) === key).length
+  if (!w.graph || !w.canvas) return [w.id, { kind: w.graph ? 'api' : 'canvas', duplicates, drift: 0 }]
+  const result = compareCanvasToApi(w.graph, w.canvas)
+  const drift = result.states.filter(s => (w.runtime?.nodeModes?.[s.id] || 'enabled') !== s.mode).length
+  return [w.id, { kind: 'paired', percent: Math.round(result.score * 100), ok: result.ok, duplicates, drift }]
+})))
+async function realignWorkflow(workflow) {
+  const count = syncCanvasModes(workflow)
+  await persist()
+  notify('已按画布同步 ' + count + ' 个节点的旁路/停用状态')
+}
+function runToNode(node) {
+  if (!node?.execId) return notify('这个节点没有对应的 API 节点，无法单独运行')
+  if (active.value?.provider !== 'comfy') return notify('目前只支持 ComfyUI 工作流运行到节点')
+  canvasNode.value = null
+  generate({ nodeId: node.execId })
 }
 function activateModule(id) { if (busy.value) return; active.value.runtime.outputs = [id]; deferredSave(); tap() }
 function toggleModule(id, enabled) {
@@ -522,7 +553,7 @@ async function importDefinitions(event, canvas = false) {
     const raw = JSON.parse(await file.text())
     if (canvas) {
       const layout = parseCanvasMetadata(raw)
-      if (workflow.graph && !compatibleCanvas(workflow.graph, layout)) throw new Error('画布与当前 API 文件的节点不匹配，请选择同一个工作流的普通画布 JSON')
+      if (workflow.graph && !compatibleCanvas(workflow.graph, layout)) throw new Error(canvasMatchError(workflow.graph, layout))
       workflow.canvas = layout
     } else {
       const info = raw.object_info || raw.objectInfo || raw
@@ -530,9 +561,10 @@ async function importDefinitions(event, canvas = false) {
       workflow.objectInfo = scopeNodeDefinitions(info, workflowNodeTypes(workflow.graph))
     }
     rebuild(workflow)
+    const synced = canvas ? syncCanvasModes(workflow) : 0
     if (workflow === active.value) for (const field of workflow.fields) if (!(field.id in values)) values[field.id] = field.default
     if (!draft.value) await persist()
-    notify(canvas ? '已读取画布分组和端口信息' : '已按节点定义重新装配全部控件')
+    notify(canvas ? '已读取画布分组和端口信息' + (synced ? '，已按画布同步 ' + synced + ' 个节点的旁路/停用状态' : '') : '已按节点定义重新装配全部控件')
   } catch (error) { notify(error.message) } finally { event.target.value = '' }
 }
 function selectOutput() {
@@ -557,11 +589,12 @@ async function importGraph(event) {
           && normalizedWorkflowName(item.name) === normalizedWorkflowName(name) && compatibleCanvas(item.graph, canvas))
         if (matches.length === 1) workflow = draft.value = copy(matches[0])
       }
-      if (workflow.graph && !compatibleCanvas(workflow.graph, canvas)) throw new Error('画布与当前 API 文件的节点不匹配，请选择同一个工作流的文件')
+      if (workflow.graph && !compatibleCanvas(workflow.graph, canvas)) throw new Error(canvasMatchError(workflow.graph, canvas))
       workflow.canvas = canvas
-      if (!workflow.graph && !replacing) workflow.name = name
+      if (!workflow.graph && !replacing) workflow.name = workflowDisplayName(name) || name
       rebuild(workflow)
-      notify(workflow.graph ? '已将原始布局接入同一个工作流' : '已读取画布，可以直接进入预览')
+      const synced = workflow.graph ? syncCanvasModes(workflow) : 0
+      notify(workflow.graph ? '已将原始布局接入同一个工作流' + (synced ? '，已按画布同步 ' + synced + ' 个节点的旁路/停用状态' : '') : '已读取画布，可以直接进入预览')
     } else {
       const graph = data
       if (!replacing && !workflow.canvas) {
@@ -573,10 +606,11 @@ async function importGraph(event) {
           if (address) { workflow.address = address; workflow.remote = remote }
         }
       }
-      if (workflow.canvas && !compatibleCanvas(graph, workflow.canvas)) throw new Error('API 文件与当前画布的节点不匹配，请选择同一个工作流的 API JSON')
+      if (workflow.canvas && !compatibleCanvas(graph, workflow.canvas)) throw new Error(canvasMatchError(graph, workflow.canvas))
       installGraph(workflow, graph)
-      if (!replacing && !workflow.canvas) workflow.name = name
-      notify('已识别 ' + Object.keys(graph).length + ' 个节点，已装配输入字段')
+      if (!replacing && !workflow.canvas) workflow.name = workflowDisplayName(name) || name
+      const synced = workflow.canvas ? syncCanvasModes(workflow) : 0
+      notify('已识别 ' + Object.keys(graph).length + ' 个节点，已装配输入字段' + (synced ? '；已按画布同步 ' + synced + ' 个节点的旁路/停用状态' : ''))
     }
   } catch (error) { notify(error.message) } finally { importing.value = false; event.target.value = '' }
 }
@@ -691,7 +725,9 @@ async function patch(task, change) {
   Object.assign(task, change, { updatedAt: Date.now() })
   try { await saveTask(copy(task)) } catch { storageError.value = '任务记录未能保存，请检查设备存储空间并保留服务端任务编号。' }
 }
-async function generate() {
+async function generate(options) {
+  // Bound to @click too, so only a plain { nodeId } object counts as a run-to-node request.
+  const nodeId = typeof options?.nodeId === 'string' ? options.nodeId : ''
   if (busy.value || releasing.value || !active.value) return
   if (active.value.provider !== 'runway' && !active.value.graph) return notify('请先为这个画布关联同一工作流的 API JSON')
   busy.value = true
@@ -702,9 +738,18 @@ async function generate() {
     if (workflow.provider === 'runninghub') {
       await saveKey(true)
     }
+    if (nodeId) {
+      const target = previewTarget(workflow.graph, nodeId, nodeCatalog(workflow.graph, workflow.objectInfo), workflow.canvas)
+      workflow.graph = target.graph
+      workflow.runtime = { ...workflow.runtime, outputs: [target.outputId] }
+      workflow.name += ' · 预览节点 ' + nodeId
+    }
     if (workflow.runtime) {
-      if (projection.value.error) throw new Error(projection.value.error)
-      workflow.fields = copy(visibleFields.value)
+      const visible = nodeId ? projectGraph(workflow.graph, switchFields.value, values, workflow.runtime, nodeCatalog(workflow.graph, workflow.objectInfo), workflow.canvas, indexOutputSlots(workflow.graph)) : null
+      if (!nodeId && projection.value.error) throw new Error(projection.value.error)
+      workflow.fields = nodeId
+        ? copy((workflow.fields || []).filter(f => f.enabled !== false && visible.has(f.nodeId) && workflow.runtime.nodeModes?.[f.nodeId] !== 'bypass'))
+        : copy(visibleFields.value)
       const permitted = new Set(workflow.fields.flatMap(field => [field.id, field.id + '::$mask']))
       for (const id of Object.keys(selectedFiles)) if (!permitted.has(id)) delete selectedFiles[id]
     }
@@ -888,6 +933,7 @@ onBeforeUnmount(() => { setCanvasFullscreen(false); for (const id of executionWa
               <article v-for="workflow in config.workflows" :key="workflow.id" class="parchment workflow-card" :class="{ selected: config.activeId === workflow.id }">
                 <div class="card-heading"><span class="seal"><GameIcon :name="workflow.provider === 'comfy' ? 'gear' : 'play'" /></span><div><h3>{{ workflow.name }}</h3><small>{{ providerName(workflow) }} · {{ workflow.canvas && !workflow.graph ? '画布预览' : workflow.fields.length + ' 个输入' }}</small></div><span v-if="config.activeId === workflow.id" class="badge">当前使用</span></div>
                 <WorkflowFiles v-if="workflow.provider === 'comfy'" :has-api="Boolean(workflow.graph)" :has-canvas="Boolean(workflow.canvas)" />
+                <WorkflowPairing v-if="workflow.provider === 'comfy'" :info="pairings.get(workflow.id)" @realign="realignWorkflow(workflow)" />
                 <p class="connection"><i :class="connectionLabel(workflow) === '已连接' ? 'online' : ''"></i>{{ connectionLabel(workflow) }}<span>{{ workflow.address }}</span></p>
                 <div class="button-row"><button class="gold-button small" @click="equip(workflow)">{{ config.activeId === workflow.id ? '当前装配' : '装配' }}</button><button class="wood-button small" @click="edit(workflow)">编辑</button><button class="icon-button" aria-label="复制工作流配置" @click="duplicate(workflow)"><GameIcon name="edit" :size="18" /></button><button class="icon-button danger" aria-label="移除工作流配置" @click="confirmRemove = { type: 'workflow', item: workflow }"><GameIcon name="trash" :size="18" /></button></div>
               </article>
@@ -1012,7 +1058,7 @@ onBeforeUnmount(() => { setCanvasFullscreen(false); for (const id of executionWa
                 <WorkflowCanvas :key="active.id" :scene="canvasScene" :prefix="canvasPrefix"
                   :positions="active.canvasPositions?.[canvasScopeKey]" :modes="active.runtime?.nodeModes"
                   :execution="canvasExecution" :fullscreen="canvasFullscreen" :dialog-open="!!(canvasNode || confirmRelease || maskEditing)"
-                  @select="canvasNode = $event" @move="saveCanvasPosition" @fullscreen="setCanvasFullscreen">
+                  @edit="canvasNode = $event" @run-node="runToNode" @move="saveCanvasPosition" @fullscreen="setCanvasFullscreen">
                   <template #actions>
                     <button v-if="canvasPath.length" type="button" @click="canvasPath = canvasPath.slice(0, -1)">返回上一级画布</button>
                     <button type="button" :aria-expanded="canvasProgressOpen" @click="canvasProgressOpen = !canvasProgressOpen">查看进度</button>
@@ -1096,6 +1142,7 @@ onBeforeUnmount(() => { setCanvasFullscreen(false); for (const id of executionWa
                   </header>
                   <p v-if="canvasNode.note" class="canvas-inspector-note">{{ canvasNode.note }}</p>
                   <button v-if="canvasNode.subgraph" type="button" class="wood-button" @click="canvasPath = [...canvasPath, canvasNode.id]; canvasNode = null">打开子图</button>
+                  <button v-if="canvasNode.execId && active.graph && active.provider === 'comfy'" type="button" class="wood-button" :disabled="busy || releasing" @click="runToNode(canvasNode)">运行到此节点（仅预览这一步）</button>
                   <label v-if="canvasMode" class="switch-row">
                     <span>运行状态</span>
                     <select :value="canvasMode.mode" :disabled="busy || releasing" @change="setNodeMode(canvasNode.execId, $event.target.value)">

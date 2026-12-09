@@ -117,7 +117,7 @@ try:
     if previous:
         adb('install','-r',previous)
         old_uid = package_uid()
-        start_app();wait_text('v0.06.5')
+        start_app();wait_text('v0.06.6')
         old_config = {'activeId':'','workbenchRevision':'before-hotfix','pairedAddresses':[PAIR_ADDRESS],
             'workflows':[{'id':'before-hotfix','name':'保留的旧远程配置','provider':'comfy','address':PAIR_ADDRESS,
                 'remote':True,'checkedAddress':PAIR_ADDRESS,'connection':'ready','graph':graph,'fields':[],

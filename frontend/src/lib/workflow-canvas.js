@@ -84,11 +84,44 @@ function canvasNodeFor(canvas, id) {
   return subgraph && canvasNodeFor({ ...subgraph, subgraphs: canvas.subgraphs }, parts.join(':'))
 }
 
+// The API export is the reference for what can run. A canvas pairs with it only when enough of the
+// API nodes exist in the canvas with the same type, and few canvas nodes that should run are missing
+// from the API. Different workflows often share small node IDs, so type clashes count against the pair.
+export const CANVAS_MATCH_MIN = 0.8
+const CLASH_MAX = 0.1
+const frontendOnly = /^(reroute|primitivenode|note|markdownnote|label \(rgthree\)|孤海注释|fast groups (muter|bypasser) \(rgthree\))$/i
+
+export function compareCanvasToApi(graph, canvas) {
+  const ids = Object.keys(graph)
+  const shared = ids.filter(id => canvasNodeFor(canvas, id))
+  const clashes = shared.filter(id => { const type = canvasNodeFor(canvas, id).type; return type && type !== graph[id].class_type })
+  const apiScore = ids.length ? (shared.length - clashes.length) / ids.length : 0
+  const expected = Object.entries(canvas.nodes || {}).filter(([, node]) => !node.mode && !node.note && node.type
+    && !frontendOnly.test(node.type) && !canvas.subgraphs?.[node.type])
+  const canvasScore = expected.length ? expected.filter(([id]) => graph[id]).length / expected.length : 1
+  const clash = shared.length ? clashes.length / shared.length : 1
+  const score = Math.min(apiScore, canvasScore)
+  const states = ids.flatMap(id => {
+    const node = canvasNodeFor(canvas, id), mode = ({ 2: 'muted', 4: 'bypass' })[node?.mode]
+    return mode ? [{ id, mode, title: node.title || graph[id]._meta?.title || graph[id].class_type }] : []
+  })
+  return { ok: shared.length >= Math.min(ids.length, 2) && score >= CANVAS_MATCH_MIN && clash <= CLASH_MAX, score, apiScore, canvasScore, clash, states }
+}
+
 export function compatibleCanvas(graph, canvas) {
-  const list = Object.entries(graph)
-  const shared = list.filter(([id]) => canvasNodeFor(canvas, id))
-  return shared.length >= Math.min(list.length, Math.max(2, Math.ceil(list.length * 0.5)))
-    && shared.every(([id, node]) => !canvasNodeFor(canvas, id).type || canvasNodeFor(canvas, id).type === node.class_type)
+  return compareCanvasToApi(graph, canvas).ok
+}
+
+export function canvasMatchError(graph, canvas) {
+  const result = compareCanvasToApi(graph, canvas)
+  if (result.ok) return ''
+  const percent = value => Math.round(value * 100) + '%'
+  return '画布与 API 节点不匹配（重合度 ' + percent(result.score) + '，需要至少 ' + percent(CANVAS_MATCH_MIN) + '），不像同一个工作流，请核对文件'
+}
+
+// Canvas wins when the two files disagree on bypass / mute: returns the states to apply to the API run.
+export function canvasNodeStates(graph, canvas) {
+  return compareCanvasToApi(graph, canvas).states
 }
 
 export function openCanvasScope(canvas, path) {
